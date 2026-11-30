@@ -727,9 +727,11 @@ class Interpreter:
         else:
             condition = cast_to(BooleanLiteral, self.visit(node.condition))
             if condition.value:
-                self.visit(node.if_block)
+                with self.context.enter_scope():
+                    self.visit(node.if_block)
             elif node.else_block:
-                self.visit(node.else_block)
+                with self.context.enter_scope():
+                    self.visit(node.else_block)
 
     @visit.register
     def _(self, node: ForInLoop) -> None:
