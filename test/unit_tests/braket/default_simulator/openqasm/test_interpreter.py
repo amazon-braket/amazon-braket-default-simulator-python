@@ -2780,6 +2780,27 @@ def test_if_else_branch():
     assert context.get_value("x") == IntegerLiteral(2)
 
 
+def test_branch_block_variable_shadowing():
+    qasm = """
+    int[8] v = 1;
+    int[8] w = 0;
+    if (v == 1) {
+        int[8] v = 0;
+        v += 2;
+        w += v;
+    }
+    if (v == 0) {
+        w = 100;
+    } else {
+        int[8] v = 5;
+        w += v;
+    }
+    """
+    context = Interpreter().run(qasm)
+    assert context.get_value("v") == IntegerLiteral(1)
+    assert context.get_value("w") == IntegerLiteral(7)
+
+
 def test_for_loop_break():
     # exercises _BreakSignal / BreakStatement
     qasm = """
