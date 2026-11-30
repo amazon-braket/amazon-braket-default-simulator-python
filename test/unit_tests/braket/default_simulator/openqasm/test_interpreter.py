@@ -1946,6 +1946,42 @@ def test_subroutine_classical_passed_by_value():
     )
 
 
+def test_subroutine_nested_return():
+    qasm = """
+    def f(int[8] a) -> int[8] {
+        if (a == 1) {
+            return 5;
+        }
+        return 7;
+    }
+    def first_above(int[8] limit) -> int[8] {
+        for int[8] i in [0:9] {
+            if (i > limit) {
+                return i;
+            }
+        }
+        return -1;
+    }
+    def maybe_flip(bool skip, qubit q) {
+        if (skip) {
+            return;
+        }
+        x q;
+    }
+
+    qubit[1] q;
+    int[8] r1 = f(1);
+    int[8] r2 = f(2);
+    int[8] r3 = first_above(3);
+    maybe_flip(true, q[0]);
+    """
+    context = Interpreter().run(qasm)
+    assert context.get_value("r1") == IntegerLiteral(5)
+    assert context.get_value("r2") == IntegerLiteral(7)
+    assert context.get_value("r3") == IntegerLiteral(4)
+    assert context.circuit.instructions == []
+
+
 def test_builtin_functions():
     qasm = """
         const float[64] arccos_result = arccos(1);
