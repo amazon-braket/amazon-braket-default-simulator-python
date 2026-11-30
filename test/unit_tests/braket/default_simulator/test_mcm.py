@@ -2940,6 +2940,32 @@ class TestUnifiedMCMEdgeCases:
         assert set(counter.keys()) == {"00", "11"}
         assert 0.4 < counter["00"] / 1000 < 0.6
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "if (m == 1) { return m; }",
+            "for int i in [0:m] { return m; }",
+            "while (m == 1) { return m; }",
+        ],
+    )
+    def test_return_in_mcm_dependent_control_flow(self, simulator, body):
+        qasm = f"""
+        OPENQASM 3.0;
+        qubit[2] q;
+        output bit r;
+        def f(qubit a, qubit b) -> bit {{
+            bit m;
+            m = measure a;
+            {body}
+            x b;
+            return m;
+        }}
+        h q[0];
+        r = f(q[0], q[1]);
+        """
+        with pytest.raises(NotImplementedError, match="'return' inside control flow"):
+            simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=100)
+
     def test_continue_in_loop_after_mcm(self, simulator):
         """Continue statement in loop after MCM."""
         qasm = """
