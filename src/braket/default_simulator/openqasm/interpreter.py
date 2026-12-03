@@ -119,6 +119,7 @@ from .parser.openqasm_parser import parse
 from .program_context import (
     AbstractProgramContext,
     ProgramContext,
+    QubitTable,
     _BreakSignal,
     _ContinueSignal,
 )
@@ -388,7 +389,7 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumReset) -> None:
-        self.context.add_reset(list(self.context.get_qubits(self.visit(node.qubits))))
+        self.context.add_reset(list(self.context.get_qubits(self._resolve_qubits(node.qubits))))
 
     @visit.register
     def _(self, node: QuantumBarrier) -> None:
@@ -397,28 +398,85 @@ class Interpreter:
             # Convert qubit expressions to qubit indices
             qubits = []
             for qubit_expr in node.qubits:
-                qubit_indices = self.context.get_qubits(self.visit(qubit_expr))
+                qubit_indices = self.context.get_qubits(self._resolve_qubits(qubit_expr))
                 qubits.extend(qubit_indices)
             self.context.add_barrier(qubits)
         else:
             # Barrier with no qubits applies to all qubits
             self.context.add_barrier(None)
 
-    @visit.register
-    def _(self, node: IndexedIdentifier) -> IndexedIdentifier | LiteralType:
-        """Returns an identifier for qubits, value for classical identifier"""
-        name = node.name
-        indices = []
-        for index in node.indices:
+    def _qubit_alias_target(self, name: Identifier) -> Identifier | IndexedIdentifier | None:
+        """Returns the qubits that ``name`` refers to if it is a qubit alias, such as a
+        subroutine qubit argument or a ``let`` alias, and None otherwise. A qubit register is
+        an alias of itself, so None is returned for it too.
+
+        The lookup is scoped, so a subroutine argument shadows a register with the same name.
+        """
+        try:
+            symbol_type = self.context.get_type(name.name)
+        except KeyError:
+            return None
+        if symbol_type is not Identifier:
+            return None
+        target = self.visit(name)
+        if isinstance(target, Identifier) and target.name == name.name:
+            return None
+        return target
+
+    def _index_qubits(
+        self, name: str, target: Identifier | IndexedIdentifier, indices: list
+    ) -> IndexedIdentifier:
+        """Returns the qubits that ``name[indices]`` refers to, where ``name`` refers to the
+        qubits ``target``.
+        """
+        if isinstance(target, Identifier) and target.name == name:
+            return IndexedIdentifier(target, indices)
+        # ``name`` is an alias, such as a subroutine argument bound to q[1:2]. Apply the
+        # indices to the positions of the register that the alias covers, and select those
+        # positions of the register, so that indices of every kind work and errors name the
+        # alias.
+        register = target if isinstance(target, Identifier) else target.name
+        positions = QubitTable()
+        positions[register.name] = tuple(range(self.context.qubit_mapping.get_qubit_size(register)))
+        part = QubitTable()
+        part[name] = positions.get_by_identifier(target)
+        selected = part.get_by_identifier(IndexedIdentifier(Identifier(name), indices))
+        return IndexedIdentifier(
+            register, [DiscreteSet([IntegerLiteral(position) for position in selected])]
+        )
+
+    def _resolve_qubits(
+        self, qubits: Identifier | IndexedIdentifier
+    ) -> Identifier | IndexedIdentifier:
+        """Resolves a qubit operand as written in the program, such as ``s[1]`` where ``s`` is
+        a subroutine qubit argument, to the qubits it refers to.
+        """
+        if isinstance(qubits, IndexedIdentifier):
+            target = self._qubit_alias_target(qubits.name)
+            if target is not None:
+                return self._index_qubits(
+                    qubits.name.name, target, self._visit_indices(qubits.indices)
+                )
+        return self.visit(qubits)
+
+    def _visit_indices(self, indices: list) -> list:
+        visited = []
+        for index in indices:
             if isinstance(index, DiscreteSet):
                 self._uses_advanced_language_features = True
-                indices.append(index)
+                visited.append(index)
             else:
                 for element in index:
                     if isinstance(element, RangeDefinition):
                         self._uses_advanced_language_features = True
-                    indices.append([self.visit(element)])
-        updated = IndexedIdentifier(name, indices)
+                    visited.append([self.visit(element)])
+        return visited
+
+    @visit.register
+    def _(self, node: IndexedIdentifier) -> IndexedIdentifier | LiteralType:
+        """Returns an identifier for qubits, value for classical identifier"""
+        name = node.name
+        updated = IndexedIdentifier(name, self._visit_indices(node.indices))
         if name.name not in self.context.qubit_mapping:
             return self.context.get_value_by_identifier(updated)
         return updated
@@ -439,7 +497,8 @@ class Interpreter:
         if isinstance(node.collection, Identifier):
             # indexed QuantumArgument
             if isinstance(self.context.get_type(node.collection.name), type(Identifier)):
-                return IndexedIdentifier(node.collection, [index])
+                target = self._qubit_alias_target(node.collection)
+                return self._index_qubits(node.collection.name, target or node.collection, [index])
             var_type = self.context.get_type(get_identifier_name(node.collection))
             type_width = get_type_width(var_type)
         collection = self.visit(node.collection)
@@ -529,7 +588,6 @@ class Interpreter:
                 self._visit_quantum_gate(node)
 
     def _visit_quantum_gate(self, node: QuantumGate) -> None:
-        gate_name = node.name.name
         arguments = self.visit(node.arguments)
         modifiers = self.visit(node.modifiers)
         if self.context.in_global_scope and modifiers:
@@ -542,8 +600,24 @@ class Interpreter:
             else:  # IndexedIdentifier
                 dereffed_name = self.visit(qubit.name)
                 simplified_indices = self.visit(qubit.indices)
-                qubits.append(IndexedIdentifier(dereffed_name, simplified_indices))
+                if any(isinstance(index, DiscreteSet) for index in simplified_indices):
+                    self._uses_advanced_language_features = True
+                qubits.append(
+                    self._index_qubits(qubit.name.name, dereffed_name, simplified_indices)
+                )
+        self._apply_gate(node, arguments, modifiers, qubits)
 
+    def _apply_gate(
+        self,
+        node: QuantumGate,
+        arguments: list,
+        modifiers: list[QuantumGateModifier],
+        qubits: list[Identifier | IndexedIdentifier],
+    ) -> None:
+        """Applies the gate of ``node`` to qubits that are already resolved. Their names are not
+        looked up again, since a gate or subroutine parameter may shadow their registers.
+        """
+        gate_name = node.name.name
         qubit_lengths = np.array(
             [self.context.qubit_mapping.get_qubit_size(qubit) for qubit in qubits]
         )
@@ -563,18 +637,10 @@ class Interpreter:
                             )
                         else:
                             indexed_qubits[j].indices.append([IntegerLiteral(i)])
-                gate_call = QuantumGate(
-                    modifiers,
-                    node.name,
-                    arguments,
-                    indexed_qubits,
-                )
-                self.visit(gate_call)
+                self._apply_gate(node, arguments, modifiers, indexed_qubits)
             return
 
         if self.context.is_builtin_gate(gate_name):
-            # to simplify indices
-            qubits = self.visit(qubits)
             self.handle_builtin_gate(
                 gate_name,
                 arguments,
@@ -591,11 +657,18 @@ class Interpreter:
                 ctrl_qubits = qubits[:num_ctrl]
                 gate_qubits = qubits[num_ctrl:]
 
+                # The control qubits are added to the statements of the body, so give them
+                # names that no program can use. Otherwise a gate parameter with the name of
+                # their register would capture them when the statements are visited.
+                ctrl_names = [Identifier(f"{i}ctrl") for i in range(num_ctrl)]
+                for ctrl_name, ctrl_qubit in zip(ctrl_names, ctrl_qubits):
+                    self.context.declare_qubit_alias(ctrl_name.name, ctrl_qubit)
+
                 modified_gate_body = modify_body(
                     deepcopy(gate_def.body),
                     is_inverted(node),
                     ctrl_modifiers,
-                    ctrl_qubits,
+                    ctrl_names,
                     pow_modifiers,
                 )
 
@@ -645,7 +718,7 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumMeasurement) -> None:
-        return self.context.get_qubits(self.visit(node.qubit))
+        return self.context.get_qubits(self._resolve_qubits(node.qubit))
 
     @visit.register
     def _(self, node: Box) -> None:
@@ -929,16 +1002,23 @@ class Interpreter:
         alias_name = node.target.name
         if isinstance(node.value, Identifier):
             # Simple alias: let q1 = q
-            self.context.qubit_mapping[alias_name] = self.context.get_qubits(node.value)
-            self.context.declare_qubit_alias(alias_name, node.value)
+            target = self._qubit_alias_target(node.value) or node.value
+            qubits = self.context.get_qubits(target)
         elif isinstance(node.value, Concatenation):
             # Concatenation alias: let combined = q1 ++ q2
-            lhs_qubits = tuple(self.context.get_qubits(node.value.lhs))
-            rhs_qubits = tuple(self.context.get_qubits(node.value.rhs))
-            self.context.qubit_mapping[alias_name] = lhs_qubits + rhs_qubits
-            self.context.declare_qubit_alias(alias_name, Identifier(alias_name))
+            lhs = self._qubit_alias_target(node.value.lhs) or node.value.lhs
+            rhs = self._qubit_alias_target(node.value.rhs) or node.value.rhs
+            qubits = tuple(self.context.get_qubits(lhs)) + tuple(self.context.get_qubits(rhs))
+            # The qubits may come from several registers, so they get a register of their own.
+            target = None
         else:
             raise NotImplementedError(f"Alias with {type(node.value).__name__} is not supported")
+        if self.context.in_global_scope:
+            self.context.qubit_mapping[alias_name] = qubits
+            target = target or Identifier(alias_name)
+        elif target is None:
+            target = self.context.add_local_qubits(alias_name, qubits)
+        self.context.declare_qubit_alias(alias_name, target)
 
     @visit.register
     def _(self, node: Include) -> None:

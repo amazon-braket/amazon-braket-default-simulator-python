@@ -168,17 +168,19 @@ class QubitTable(Table):
             if len(primary_index) != 1:
                 raise IndexError("Cannot index multiple dimensions for qubits.")
             primary_index = primary_index[0]
+        # Index the tuple of qubits directly rather than a numpy array of it, so that the
+        # qubits stay plain ints, which results can serialize.
         if isinstance(primary_index, IntegerLiteral):
             validate_qubit_in_range(primary_index.value)
             target = (self[name][primary_index.value],)
         elif isinstance(primary_index, RangeDefinition):
-            target = tuple(np.array(self[name])[convert_range_def_to_slice(primary_index)])
+            target = tuple(self[name][convert_range_def_to_slice(primary_index)])
         # Discrete set
         else:
             indices = convert_discrete_set_to_list(primary_index)
             for index in indices:
                 validate_qubit_in_range(index)
-            target = tuple(np.array(self[name])[indices])
+            target = tuple(self[name][index] for index in indices)
 
         if len(identifier.indices) == 1:
             return target
@@ -810,6 +812,27 @@ class AbstractProgramContext(ABC):
         self.qubit_mapping[name] = tuple(range(self.num_qubits, self.num_qubits + num_qubits))
         self.num_qubits += num_qubits
         self.declare_qubit_alias(name, Identifier(name))
+
+    def add_local_qubits(self, name: str, qubits: tuple[int, ...]) -> Identifier:
+        """
+        Add the qubits of an alias that is declared in an inner scope, such as a subroutine
+        body, under a register name that no program can use.
+
+        The qubit mapping is not scoped, so a register named ``name`` would replace a register
+        or alias of the same name from an enclosing scope, which arguments may refer to, and
+        would outlive the alias. The name holds the depth of the current scope, so an alias
+        with the same name in a nested scope gets its own register.
+
+        Args:
+            name (str): The name of the alias.
+            qubits (tuple[int, ...]): The indices of the qubits the alias refers to.
+
+        Returns:
+            Identifier: The identifier of the register that holds the qubits.
+        """
+        register = Identifier(f"{len(self.symbol_table._scopes) - 1}{name}")
+        self.qubit_mapping[register.name] = qubits
+        return register
 
     def get_qubits(self, qubits: Identifier | IndexedIdentifier) -> tuple[int]:
         """

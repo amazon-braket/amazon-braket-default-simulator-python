@@ -1946,6 +1946,331 @@ def test_subroutine_classical_passed_by_value():
     )
 
 
+@pytest.mark.parametrize(
+    "body, measured",
+    [
+        ("bit b; b = measure arg[1];", [1]),
+        ("bit[2] b; b = measure arg[0:1];", [0, 1]),
+        ("bit[2] b; b = measure arg[{1, 0}];", [1, 0]),
+        ("bit[2] b; for int i in [0:1] { b[i] = measure arg[i]; }", [0, 1]),
+        ("bit[2] b; b[1] = measure arg[0];", [0]),
+        ("bit b; b = measure arg[-1];", [1]),
+    ],
+)
+@pytest.mark.parametrize(
+    "declaration, argument, first",
+    [("qubit[2] q;", "q", 0), ("qubit[3] q;", "q[1:2]", 1), ("qubit[4] q;", "q[{3, 1}]", None)],
+)
+def test_subroutine_qubit_array_argument_measurement(body, measured, declaration, argument, first):
+    """Measuring elements of a qubit array argument measures the caller's qubits, whether
+    the argument is a whole register or part of one."""
+    qasm = f"""
+    def f(qubit[2] arg) {{ {body} }}
+    {declaration}
+    f({argument});
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    covered = [3, 1] if first is None else [first, first + 1]
+    assert circuit.measured_qubits == [covered[i] for i in measured]
+
+
+def test_subroutine_qubit_array_argument_reset():
+    qasm = """
+    def clear(qubit[2] arg) {
+        reset arg[1];
+    }
+    qubit[3] q;
+    x q[2];
+    clear(q[1:2]);
+    """
+    context = Interpreter().run(qasm)
+    instructions = context.circuit.instructions
+    assert len(instructions) == 2
+    assert isinstance(instructions[0], PauliX)
+    assert isinstance(instructions[1], Reset)
+    assert instructions[1].targets == (2,)
+
+
+def test_subroutine_qubit_array_argument_barrier():
+    class BarrierRecorder(ProgramContext):
+        def __init__(self):
+            super().__init__()
+            self.barriers = []
+
+        def add_barrier(self, target=None):
+            self.barriers.append(target)
+
+    qasm = """
+    def fence(qubit[2] arg) {
+        barrier arg[1], arg[0];
+    }
+    qubit[3] q;
+    fence(q[1:2]);
+    """
+    context = BarrierRecorder()
+    Interpreter(context=context).run(qasm)
+    assert context.barriers == [[2, 1]]
+
+
+def test_subroutine_passes_element_of_qubit_array_argument():
+    qasm = """
+    def flip(qubit target) {
+        x target;
+    }
+    def peek(qubit target) -> bit {
+        bit b;
+        b = measure target;
+        return b;
+    }
+    def flip_and_peek_second(qubit[2] arg) -> bit {
+        flip(arg[1]);
+        return peek(arg[1]);
+    }
+    qubit[3] q;
+    bit result = flip_and_peek_second(q[1:2]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert len(circuit.instructions) == 1
+    assert isinstance(circuit.instructions[0], PauliX)
+    assert circuit.instructions[0].targets == (2,)
+    assert circuit.measured_qubits == [2]
+
+
+def test_subroutine_passes_part_of_qubit_array_argument():
+    qasm = """
+    def inner(qubit[2] part) {
+        h part;
+        x part[{1}];
+        bit[2] b;
+        b = measure part[0:1];
+    }
+    def outer(qubit[3] arg) {
+        inner(arg[1:2]);
+    }
+    qubit[4] q;
+    outer(q[1:3]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [type(instruction) for instruction in circuit.instructions] == [
+        Hadamard,
+        Hadamard,
+        PauliX,
+    ]
+    assert [instruction.targets for instruction in circuit.instructions] == [(2,), (3,), (3,)]
+    assert circuit.measured_qubits == [2, 3]
+
+
+def test_subroutine_qubit_array_argument_index_out_of_range():
+    qasm = """
+    def f(qubit[2] arg) {
+        bit b;
+        b = measure arg[2];
+    }
+    qubit[3] q;
+    f(q[1:2]);
+    """
+    expected = "qubit register index `2` out of range for qubit register of length 2 `arg`."
+    with pytest.raises(IndexError, match=re.escape(expected)):
+        Interpreter().build_circuit(qasm)
+
+
+def test_alias_of_subroutine_qubit_arguments():
+    qasm = """
+    def f(qubit[2] arg, qubit one) {
+        let a = arg;
+        let both = arg ++ one;
+        bit[2] b;
+        b[0] = measure a[1];
+        b[1] = measure both[2];
+    }
+    qubit[4] q;
+    f(q[1:2], q[0]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert circuit.measured_qubits == [2, 0]
+
+
+def test_subroutine_qubit_argument_shadows_register():
+    """A qubit argument named like a register refers to the caller's qubits inside the
+    subroutine, and the register is visible again after the subroutine returns."""
+    qasm = """
+    def clear(qubit[2] q) {
+        reset q[1];
+    }
+    qubit[2] q;
+    qubit[2] r;
+    clear(r);
+    reset q[1];
+    """
+    context = Interpreter().run(qasm)
+    assert [instruction.targets for instruction in context.circuit.instructions] == [(3,), (1,)]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "bit b; b = measure r[0];",
+        "reset r[0];",
+        "barrier r[0];",
+        "let a = r;",
+        "bit[2] r; let a = r;",
+    ],
+)
+def test_names_that_are_not_qubits_raise(statement):
+    """Undeclared names, and names of classical variables, cannot be used as qubits."""
+    with pytest.raises(KeyError, match=r"^'(Undefined key: )?r'$"):
+        Interpreter().build_circuit(f"qubit[2] q; {statement}")
+
+
+def test_gate_parameter_named_like_register():
+    """A gate parameter with the name of a register does not capture the register when the
+    register is passed to another parameter."""
+    qasm = """
+    gate g cin, tgt {
+        cnot cin, tgt;
+    }
+    qubit q0;
+    qubit cin;
+    g q0, cin;
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert len(circuit.instructions) == 1
+    assert isinstance(circuit.instructions[0], CX)
+    assert circuit.instructions[0].targets == (0, 1)
+
+
+def test_subroutine_parameters_named_like_other_registers():
+    qasm = """
+    def f(qubit[2] r, qubit[2] q) {
+        x q;
+    }
+    qubit[2] q;
+    qubit[2] r;
+    f(q, r);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [(2,), (3,)]
+
+
+@pytest.mark.parametrize(
+    "qasm, targets",
+    [
+        (
+            "gate g a, b { cnot a, b; } qubit a; qubit[2] q; ctrl @ g a, q[0], q[1];",
+            (0, 1, 2),
+        ),
+        (
+            "gate g r, b { cnot r, b; } qubit[2] r; qubit[2] q; ctrl @ g r[0], q[0], q[1];",
+            (0, 2, 3),
+        ),
+        (
+            (
+                "gate inner a { x a; } gate outer a, b { ctrl @ inner a, b; } "
+                "qubit[2] a; qubit b; ctrl @ outer a[1], a[0], b;"
+            ),
+            (1, 0, 2),
+        ),
+    ],
+)
+def test_control_qubit_named_like_gate_parameter(qasm, targets):
+    """A control qubit added to the body of a gate is not captured by a gate parameter with
+    the name of its register."""
+    circuit = Interpreter().build_circuit(qasm)
+    assert len(circuit.instructions) == 1
+    assert circuit.instructions[0].targets == targets
+
+
+@pytest.mark.parametrize("alias", ["let r = arg;", "let r = arg ++ one;"])
+def test_alias_in_subroutine_named_like_register(alias):
+    """An alias declared in a subroutine with the name of a register refers to its own qubits
+    inside the subroutine, and the register is visible again after the subroutine returns."""
+    qasm = f"""
+    def f(qubit[2] arg, qubit one) {{
+        {alias}
+        x r[0];
+    }}
+    qubit[2] q;
+    qubit extra;
+    qubit r;
+    f(q, extra);
+    x r;
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [(0,), (3,)]
+
+
+def test_alias_in_subroutine_keeps_arguments():
+    """An alias declared in a subroutine does not change an argument that refers to an alias
+    of the same name in the caller."""
+    qasm = """
+    def f(qubit[2] arg, qubit a, qubit b) {
+        let both = a ++ b;
+        x arg[1];
+    }
+    qubit[2] q;
+    qubit[2] r;
+    let both = q ++ r;
+    f(both[2:3], q[0], r[0]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [(3,)]
+
+
+def test_aliases_named_alike_in_nested_subroutines():
+    qasm = """
+    def g(qubit a, qubit b) {
+        let both = b ++ a;
+        x both[0];
+    }
+    def f(qubit a, qubit b) {
+        let both = a ++ b;
+        g(both[0], both[1]);
+        x both[0];
+    }
+    qubit[2] q;
+    f(q[0], q[1]);
+    f(q[1], q[0]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [
+        (1,),
+        (0,),
+        (0,),
+        (1,),
+    ]
+
+
+@pytest.mark.parametrize(
+    "measurement",
+    [
+        "bit[2] b; b = measure q[1:2];",
+        "bit b; b = measure q[{2}];",
+        "let view = q; bit b; b = measure view[2];",
+        "def f(qubit[2] arg) { bit b; b = measure arg[1]; } f(q[1:2]);",
+        "def f(qubit[3] arg) { bit[2] b; b = measure arg[{2, 0}]; } f(q);",
+    ],
+)
+def test_measured_qubits_are_ints(measurement):
+    """Measured qubits are plain ints however they are indexed, so results can serialize."""
+    circuit = Interpreter().build_circuit(f"qubit[3] q; {measurement}")
+    assert circuit.measured_qubits
+    assert all(type(qubit) is int for qubit in circuit.measured_qubits)
+
+
+def test_alias_in_subroutine_index_out_of_range():
+    qasm = """
+    def f(qubit a, qubit b) {
+        let both = a ++ b;
+        x both[2];
+    }
+    qubit[2] q;
+    f(q[0], q[1]);
+    """
+    expected = "qubit register index `2` out of range for qubit register of length 2 `both`."
+    with pytest.raises(IndexError, match=re.escape(expected)):
+        Interpreter().build_circuit(qasm)
+
+
 def test_builtin_functions():
     qasm = """
         const float[64] arccos_result = arccos(1);
@@ -2080,6 +2405,7 @@ def test_noise():
     (
         "const int x = 4;",
         "qubit[2] q; h q[0:1];",
+        "qubit[3] q; x q[{0, 2}];",
         "gate my_x q { x q; }",
         "qubit[2] q; ctrl @ x q[0], q[1];",
         "qubit q; if (1) { x q; }",
