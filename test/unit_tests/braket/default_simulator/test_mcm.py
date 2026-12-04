@@ -5586,3 +5586,185 @@ class TestBranchedResultShotIndexing:
         assert set(counter) == {"01", "10"}, counter
         assert 800 < counter["01"] < 1200, counter
         assert 2800 < counter["10"] < 3200, counter
+
+
+class TestBranchedSubroutineQubitArguments:
+    """Subroutine qubit arguments in programs that branch on mid-circuit measurements."""
+
+    def test_reset_element_of_qubit_array_argument_by_measurement(self, simulator):
+        qasm = """
+        OPENQASM 3.0;
+        qubit[2] q;
+        output bit[2] c;
+        def clear_second(qubit[2] arg) {
+            bit m;
+            m = measure arg[1];
+            if (m) {
+                x arg[1];
+            }
+        }
+        x q;
+        clear_second(q);
+        c = measure q;
+        """
+        result = simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=100)
+        assert result.outputs == [{"c": [1, 0]}] * 100
+
+    @pytest.mark.parametrize(
+        "declarations, clear, after",
+        [
+            (
+                "qubit q; qubit r;",
+                "def clear(qubit q) { bit m; m = measure q; if (m) { x q; } }",
+                "x r; clear(r); x q; c[0] = measure r; c[1] = measure q;",
+            ),
+            (
+                "qubit q; qubit r;",
+                "def clear(qubit q) { bit m; m = measure q; if (m) { x q; } }",
+                "x q; x r; clear(r); c[0] = measure r; c[1] = measure q;",
+            ),
+            (
+                "qubit q; qubit r; def flip(qubit target) { x target; }",
+                "def clear(qubit q) { bit m; m = measure q; if (m) { x q; } }",
+                "x r; clear(r); flip(q); c[0] = measure r; c[1] = measure q;",
+            ),
+            (
+                "qubit[2] q; qubit[2] r;",
+                "def clear(qubit[2] q) { bit m; m = measure q[0]; if (m) { x q[0]; } }",
+                "x r[0]; clear(r); x q[0]; c[0] = measure r[0]; c[1] = measure q[0];",
+            ),
+        ],
+    )
+    def test_qubit_argument_out_of_scope_after_return(self, simulator, declarations, clear, after):
+        """A qubit argument named like a register shadows the register only inside the
+        subroutine, even when the subroutine branches on a mid-circuit measurement."""
+        qasm = f"""
+        OPENQASM 3.0;
+        output bit[2] c;
+        {declarations}
+        {clear}
+        {after}
+        """
+        result = simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=100)
+        assert result.outputs == [{"c": [0, 1]}] * 100
+
+    @pytest.mark.parametrize(
+        "after",
+        [
+            "if (k == 3) { x q[1]; }",
+            "bit r; r = measure q[0]; k = int(r) + 3; if (k == 4) { x q[1]; }",
+        ],
+    )
+    def test_classical_variable_shadowed_by_qubit_argument(self, simulator, after):
+        """A classical variable keeps its value, and can still be written per path, after a
+        subroutine whose qubit argument has its name branches on a mid-circuit measurement."""
+        qasm = f"""
+        OPENQASM 3.0;
+        qubit[2] q;
+        output bit[2] c;
+        int k = 3;
+        def f(qubit k) {{ bit m; m = measure k; if (m) {{ }} }}
+        x q[0];
+        f(q[0]);
+        {after}
+        c = measure q;
+        """
+        result = simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=100)
+        assert result.outputs == [{"c": [1, 1]}] * 100
+
+    @pytest.mark.parametrize(
+        "program, expected",
+        [
+            (
+                """
+                def f(qubit[2] arg) {
+                    bit m;
+                    h arg[1];
+                    m = measure arg[1];
+                    if (m) { x arg[1]; }
+                    let r = arg;
+                    x r[0];
+                }
+                f(q);
+                x r;
+                """,
+                [1, 0, 1],
+            ),
+            (
+                """
+                let both = q ++ r;
+                def f(qubit[2] arg, qubit a, qubit b) {
+                    bit m;
+                    h a;
+                    m = measure a;
+                    if (m) { x a; }
+                    let both = a ++ b;
+                    x arg[1];
+                    x both[1];
+                }
+                f(both[1:2], q[0], q[1]);
+                """,
+                [0, 1, 1],
+            ),
+        ],
+    )
+    def test_alias_in_subroutine_after_branching(self, simulator, program, expected):
+        """An alias declared in a subroutine after a mid-circuit measurement refers to its own
+        qubits, and neither changes the arguments nor outlives the subroutine."""
+        qasm = f"""
+        OPENQASM 3.0;
+        qubit[2] q;
+        qubit r;
+        output bit[3] c;
+        {program}
+        c[0] = measure q[0];
+        c[1] = measure q[1];
+        c[2] = measure r;
+        """
+        result = simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=100)
+        assert result.outputs == [{"c": expected}] * 100
+
+    @pytest.mark.parametrize(
+        "program, expected",
+        [
+            (
+                """
+                def f(qubit arg) {
+                    bit m;
+                    x arg;
+                    m = measure arg;
+                    if (m) { int arg = 1; }
+                    x arg;
+                }
+                f(q[1]);
+                """,
+                [0, 0],
+            ),
+            (
+                """
+                def f(qubit arg) {
+                    bit m;
+                    h arg;
+                    m = measure arg;
+                    if (m) { int arg = 1; } else { x arg; }
+                    x arg;
+                }
+                f(q[1]);
+                """,
+                [0, 0],
+            ),
+            ("bit m; x q[0]; m = measure q[0]; if (m) { int q = 5; } x q[1];", [1, 1]),
+        ],
+    )
+    def test_qubit_name_shadowed_in_branch(self, simulator, program, expected):
+        """A qubit argument or register that a block shadows with a classical variable after a
+        mid-circuit measurement refers to its qubits again after the block."""
+        qasm = f"""
+        OPENQASM 3.0;
+        qubit[2] q;
+        output bit[2] c;
+        {program}
+        c = measure q;
+        """
+        result = simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=100)
+        assert result.outputs == [{"c": expected}] * 100

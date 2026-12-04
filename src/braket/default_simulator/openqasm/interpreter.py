@@ -12,7 +12,8 @@
 # language governing permissions and limitations under the License.
 
 from collections.abc import Iterable
-from copy import deepcopy
+from contextlib import contextmanager
+from copy import copy, deepcopy
 from dataclasses import fields
 from enum import StrEnum
 from functools import singledispatchmethod
@@ -78,6 +79,7 @@ from .parser.openqasm_ast import (
     ContinueStatement,
     DiscreteSet,
     Expression,
+    ExpressionStatement,
     FloatLiteral,
     FloatType,
     ForInLoop,
@@ -117,6 +119,7 @@ from .parser.openqasm_parser import parse
 from .program_context import (
     AbstractProgramContext,
     ProgramContext,
+    QubitTable,
     _BreakSignal,
     _ContinueSignal,
 )
@@ -164,6 +167,8 @@ class Interpreter:
         self._warn_advanced_features = warn_advanced_features
         self._input_names: set[str] = set()
         self._output_names: set[str] = set()
+        self._expression_temporaries: list[str] = []
+        self._next_expression_temporary = 0
 
     def build_circuit(
         self, source: str, inputs: dict[str, io_type] | None = None, is_file: bool = False
@@ -222,7 +227,23 @@ class Interpreter:
         self.visit(node.statements)
 
     @visit.register
+    def _(self, node: ExpressionStatement) -> None:
+        with self._expression_scope():
+            expression = self._prepare_expression(node.expression)
+            if expression is not None:
+                self._expression_values(expression)
+
+    @visit.register
     def _(self, node: ClassicalDeclaration) -> None:
+        with self._expression_scope():
+            node = copy(node)
+            if node.init_expression is not None and not isinstance(
+                node.init_expression, QuantumMeasurement
+            ):
+                node.init_expression = self._prepare_expression(node.init_expression)
+            self._declare_classical(node)
+
+    def _declare_classical(self, node: ClassicalDeclaration) -> None:
         if isinstance(node.init_expression, QuantumMeasurement):
             # `bit b = measure q;` runs as `bit b; b = measure q;`
             self.visit(ClassicalDeclaration(node.type, node.identifier, None))
@@ -368,7 +389,7 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumReset) -> None:
-        self.context.add_reset(list(self.context.get_qubits(self.visit(node.qubits))))
+        self.context.add_reset(list(self.context.get_qubits(self._resolve_qubits(node.qubits))))
 
     @visit.register
     def _(self, node: QuantumBarrier) -> None:
@@ -377,28 +398,85 @@ class Interpreter:
             # Convert qubit expressions to qubit indices
             qubits = []
             for qubit_expr in node.qubits:
-                qubit_indices = self.context.get_qubits(self.visit(qubit_expr))
+                qubit_indices = self.context.get_qubits(self._resolve_qubits(qubit_expr))
                 qubits.extend(qubit_indices)
             self.context.add_barrier(qubits)
         else:
             # Barrier with no qubits applies to all qubits
             self.context.add_barrier(None)
 
-    @visit.register
-    def _(self, node: IndexedIdentifier) -> IndexedIdentifier | LiteralType:
-        """Returns an identifier for qubits, value for classical identifier"""
-        name = node.name
-        indices = []
-        for index in node.indices:
+    def _qubit_alias_target(self, name: Identifier) -> Identifier | IndexedIdentifier | None:
+        """Returns the qubits that ``name`` refers to if it is a qubit alias, such as a
+        subroutine qubit argument or a ``let`` alias, and None otherwise. A qubit register is
+        an alias of itself, so None is returned for it too.
+
+        The lookup is scoped, so a subroutine argument shadows a register with the same name.
+        """
+        try:
+            symbol_type = self.context.get_type(name.name)
+        except KeyError:
+            return None
+        if symbol_type is not Identifier:
+            return None
+        target = self.visit(name)
+        if isinstance(target, Identifier) and target.name == name.name:
+            return None
+        return target
+
+    def _index_qubits(
+        self, name: str, target: Identifier | IndexedIdentifier, indices: list
+    ) -> IndexedIdentifier:
+        """Returns the qubits that ``name[indices]`` refers to, where ``name`` refers to the
+        qubits ``target``.
+        """
+        if isinstance(target, Identifier) and target.name == name:
+            return IndexedIdentifier(target, indices)
+        # ``name`` is an alias, such as a subroutine argument bound to q[1:2]. Apply the
+        # indices to the positions of the register that the alias covers, and select those
+        # positions of the register, so that indices of every kind work and errors name the
+        # alias.
+        register = target if isinstance(target, Identifier) else target.name
+        positions = QubitTable()
+        positions[register.name] = tuple(range(self.context.qubit_mapping.get_qubit_size(register)))
+        part = QubitTable()
+        part[name] = positions.get_by_identifier(target)
+        selected = part.get_by_identifier(IndexedIdentifier(Identifier(name), indices))
+        return IndexedIdentifier(
+            register, [DiscreteSet([IntegerLiteral(position) for position in selected])]
+        )
+
+    def _resolve_qubits(
+        self, qubits: Identifier | IndexedIdentifier
+    ) -> Identifier | IndexedIdentifier:
+        """Resolves a qubit operand as written in the program, such as ``s[1]`` where ``s`` is
+        a subroutine qubit argument, to the qubits it refers to.
+        """
+        if isinstance(qubits, IndexedIdentifier):
+            target = self._qubit_alias_target(qubits.name)
+            if target is not None:
+                return self._index_qubits(
+                    qubits.name.name, target, self._visit_indices(qubits.indices)
+                )
+        return self.visit(qubits)
+
+    def _visit_indices(self, indices: list) -> list:
+        visited = []
+        for index in indices:
             if isinstance(index, DiscreteSet):
                 self._uses_advanced_language_features = True
-                indices.append(index)
+                visited.append(index)
             else:
                 for element in index:
                     if isinstance(element, RangeDefinition):
                         self._uses_advanced_language_features = True
-                    indices.append([self.visit(element)])
-        updated = IndexedIdentifier(name, indices)
+                    visited.append([self.visit(element)])
+        return visited
+
+    @visit.register
+    def _(self, node: IndexedIdentifier) -> IndexedIdentifier | LiteralType:
+        """Returns an identifier for qubits, value for classical identifier"""
+        name = node.name
+        updated = IndexedIdentifier(name, self._visit_indices(node.indices))
         if name.name not in self.context.qubit_mapping:
             return self.context.get_value_by_identifier(updated)
         return updated
@@ -419,7 +497,8 @@ class Interpreter:
         if isinstance(node.collection, Identifier):
             # indexed QuantumArgument
             if isinstance(self.context.get_type(node.collection.name), type(Identifier)):
-                return IndexedIdentifier(node.collection, [index])
+                target = self._qubit_alias_target(node.collection)
+                return self._index_qubits(node.collection.name, target or node.collection, [index])
             var_type = self.context.get_type(get_identifier_name(node.collection))
             type_width = get_type_width(var_type)
         collection = self.visit(node.collection)
@@ -491,7 +570,24 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumGate) -> None:
-        gate_name = node.name.name
+        with self._expression_scope():
+            node = copy(node)
+            node.arguments = self._prepare_values(
+                node.arguments, later=[node.modifiers, node.qubits]
+            )
+            node.modifiers = self._prepare_modifiers(node.modifiers, later=node.qubits)
+            node.qubits = [
+                self._prepare_reference(qubit, later=node.qubits[index + 1 :])
+                for index, qubit in enumerate(node.qubits)
+            ]
+            operands = [node.arguments, node.qubits, node.modifiers]
+            if self.context.is_mcm_dependent(operands):
+                for _ in self.context.iter_classical_scopes(operands):
+                    self._visit_quantum_gate(deepcopy(node))
+            else:
+                self._visit_quantum_gate(node)
+
+    def _visit_quantum_gate(self, node: QuantumGate) -> None:
         arguments = self.visit(node.arguments)
         modifiers = self.visit(node.modifiers)
         if self.context.in_global_scope and modifiers:
@@ -504,8 +600,24 @@ class Interpreter:
             else:  # IndexedIdentifier
                 dereffed_name = self.visit(qubit.name)
                 simplified_indices = self.visit(qubit.indices)
-                qubits.append(IndexedIdentifier(dereffed_name, simplified_indices))
+                if any(isinstance(index, DiscreteSet) for index in simplified_indices):
+                    self._uses_advanced_language_features = True
+                qubits.append(
+                    self._index_qubits(qubit.name.name, dereffed_name, simplified_indices)
+                )
+        self._apply_gate(node, arguments, modifiers, qubits)
 
+    def _apply_gate(
+        self,
+        node: QuantumGate,
+        arguments: list,
+        modifiers: list[QuantumGateModifier],
+        qubits: list[Identifier | IndexedIdentifier],
+    ) -> None:
+        """Applies the gate of ``node`` to qubits that are already resolved. Their names are not
+        looked up again, since a gate or subroutine parameter may shadow their registers.
+        """
+        gate_name = node.name.name
         qubit_lengths = np.array(
             [self.context.qubit_mapping.get_qubit_size(qubit) for qubit in qubits]
         )
@@ -525,18 +637,10 @@ class Interpreter:
                             )
                         else:
                             indexed_qubits[j].indices.append([IntegerLiteral(i)])
-                gate_call = QuantumGate(
-                    modifiers,
-                    node.name,
-                    arguments,
-                    indexed_qubits,
-                )
-                self.visit(gate_call)
+                self._apply_gate(node, arguments, modifiers, indexed_qubits)
             return
 
         if self.context.is_builtin_gate(gate_name):
-            # to simplify indices
-            qubits = self.visit(qubits)
             self.handle_builtin_gate(
                 gate_name,
                 arguments,
@@ -553,11 +657,18 @@ class Interpreter:
                 ctrl_qubits = qubits[:num_ctrl]
                 gate_qubits = qubits[num_ctrl:]
 
+                # The control qubits are added to the statements of the body, so give them
+                # names that no program can use. Otherwise a gate parameter with the name of
+                # their register would capture them when the statements are visited.
+                ctrl_names = [Identifier(f"{i}ctrl") for i in range(num_ctrl)]
+                for ctrl_name, ctrl_qubit in zip(ctrl_names, ctrl_qubits):
+                    self.context.declare_qubit_alias(ctrl_name.name, ctrl_qubit)
+
                 modified_gate_body = modify_body(
                     deepcopy(gate_def.body),
                     is_inverted(node),
                     ctrl_modifiers,
-                    ctrl_qubits,
+                    ctrl_names,
                     pow_modifiers,
                 )
 
@@ -576,6 +687,15 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumPhase) -> None:
+        with self._expression_scope():
+            node = copy(node)
+            node.argument = self._prepare_values([node.argument], later=node.modifiers)[0]
+            node.modifiers = self._prepare_modifiers(node.modifiers)
+            operands = [node.argument, node.modifiers]
+            for _ in self.context.iter_classical_scopes(operands):
+                self._visit_quantum_phase(deepcopy(node))
+
+    def _visit_quantum_phase(self, node: QuantumPhase) -> None:
         node.argument = self.visit(node.argument)
         node.modifiers = self.visit(node.modifiers)
         if is_inverted(node):
@@ -598,7 +718,7 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumMeasurement) -> None:
-        return self.context.get_qubits(self.visit(node.qubit))
+        return self.context.get_qubits(self._resolve_qubits(node.qubit))
 
     @visit.register
     def _(self, node: Box) -> None:
@@ -667,6 +787,12 @@ class Interpreter:
 
     @visit.register
     def _(self, node: ClassicalAssignment) -> None:
+        with self._expression_scope():
+            node = copy(node)
+            node.rvalue = self._prepare_expression(node.rvalue)
+            self._assign_classical(node)
+
+    def _assign_classical(self, node: ClassicalAssignment) -> None:
         if self.context.supports_midcircuit_measurement and self.context.is_mcm_dependent(
             node.rvalue
         ):
@@ -709,6 +835,17 @@ class Interpreter:
 
     @visit.register
     def _(self, node: BranchingStatement) -> None:
+        with self._expression_scope():
+            node = copy(node)
+            try:
+                node.condition = self._prepare_expression(node.condition)
+            except NameError:
+                if self.context.is_mcm_dependent(node.condition):
+                    raise TypeError("Branching condition not supported.") from None
+                raise
+            self._visit_branch(node)
+
+    def _visit_branch(self, node: BranchingStatement) -> None:
         self._uses_advanced_language_features = True
         if self.context.supports_midcircuit_measurement and self.context.is_mcm_dependent(
             node.condition
@@ -733,6 +870,12 @@ class Interpreter:
 
     @visit.register
     def _(self, node: ForInLoop) -> None:
+        with self._expression_scope():
+            node = copy(node)
+            node.set_declaration = self._prepare_expression(node.set_declaration)
+            self._visit_for_loop(node)
+
+    def _visit_for_loop(self, node: ForInLoop) -> None:
         self._uses_advanced_language_features = True
         if self.context.supports_midcircuit_measurement and self.context.is_mcm_dependent(
             node.set_declaration
@@ -773,6 +916,41 @@ class Interpreter:
 
     @visit.register
     def _(self, node: WhileLoop) -> None:
+        if not self._has_function_call(node.while_condition):
+            self._visit_while_loop(node)
+            return
+        with self._expression_scope():
+            original_condition = node.while_condition
+            iterations = 0
+            while True:
+                prepared = self._prepare_expression(original_condition)
+                condition = self._expression_result(self._expression_values(prepared))
+                if self.context.is_mcm_dependent(condition):
+                    break
+                if not cast_to(BooleanLiteral, self.visit(condition)).value:
+                    return
+                iterations += 1
+                if _MAX_LOOP_ITERATIONS > 0 and iterations > _MAX_LOOP_ITERATIONS:
+                    raise RuntimeError(
+                        f"While loop exceeded {_MAX_LOOP_ITERATIONS} iterations "
+                        f"during static unrolling. The loop condition may never become false."
+                    )
+                try:
+                    self.visit(deepcopy(node.block))
+                except _BreakSignal:
+                    self.context.handle_loop_break()
+                    return
+                except _ContinueSignal:
+                    self.context.handle_loop_continue()
+
+            def refresh_condition():
+                with self._expression_scope():
+                    prepared = self._prepare_expression(original_condition)
+                    self._set_temporary_values(condition.name, self._expression_values(prepared))
+
+            self._visit_while_loop(WhileLoop(condition, node.block), refresh_condition)
+
+    def _visit_while_loop(self, node: WhileLoop, refresh_condition=None) -> None:
         self._uses_advanced_language_features = True
         if self.context.supports_midcircuit_measurement and self.context.is_mcm_dependent(
             node.while_condition
@@ -781,12 +959,16 @@ class Interpreter:
             for _ in gen:
                 try:
                     self.visit(deepcopy(node.block))
+                    if refresh_condition is not None:
+                        refresh_condition()
                 except _BreakSignal:
                     self.context.handle_loop_break()
                     gen.close()
                     break
                 except _ContinueSignal:
                     self.context.handle_loop_continue()
+                    if refresh_condition is not None:
+                        refresh_condition()
                     continue
         else:
             iterations = 0
@@ -820,16 +1002,23 @@ class Interpreter:
         alias_name = node.target.name
         if isinstance(node.value, Identifier):
             # Simple alias: let q1 = q
-            self.context.qubit_mapping[alias_name] = self.context.get_qubits(node.value)
-            self.context.declare_qubit_alias(alias_name, node.value)
+            target = self._qubit_alias_target(node.value) or node.value
+            qubits = self.context.get_qubits(target)
         elif isinstance(node.value, Concatenation):
             # Concatenation alias: let combined = q1 ++ q2
-            lhs_qubits = tuple(self.context.get_qubits(node.value.lhs))
-            rhs_qubits = tuple(self.context.get_qubits(node.value.rhs))
-            self.context.qubit_mapping[alias_name] = lhs_qubits + rhs_qubits
-            self.context.declare_qubit_alias(alias_name, Identifier(alias_name))
+            lhs = self._qubit_alias_target(node.value.lhs) or node.value.lhs
+            rhs = self._qubit_alias_target(node.value.rhs) or node.value.rhs
+            qubits = tuple(self.context.get_qubits(lhs)) + tuple(self.context.get_qubits(rhs))
+            # The qubits may come from several registers, so they get a register of their own.
+            target = None
         else:
             raise NotImplementedError(f"Alias with {type(node.value).__name__} is not supported")
+        if self.context.in_global_scope:
+            self.context.qubit_mapping[alias_name] = qubits
+            target = target or Identifier(alias_name)
+        elif target is None:
+            target = self.context.add_local_qubits(alias_name, qubits)
+        self.context.declare_qubit_alias(alias_name, target)
 
     @visit.register
     def _(self, node: Include) -> None:
@@ -873,10 +1062,18 @@ class Interpreter:
     def _(self, node: FunctionCall) -> QASMNode | None:
         self._uses_advanced_language_features = True
         function_name = node.name.name
-        arguments = self.visit(node.arguments)
         if function_name in builtin_functions:
-            return builtin_functions[function_name](*arguments)
+            return builtin_functions[function_name](*self.visit(node.arguments))
         function_def = self.context.get_subroutine_definition(function_name)
+        values = []
+        for _ in self.context.iter_classical_scopes(node.arguments):
+            arguments = self.visit(deepcopy(node.arguments))
+            values.extend(self._call_subroutine(function_def, node.arguments, arguments))
+        return self._expression_result(values) if values else None
+
+    def _call_subroutine(self, function_def, argument_nodes, arguments):
+        returned_values = []
+        array_values = []
         with self.context.enter_scope():
             for arg_passed, arg_defined in zip(arguments, function_def.arguments):
                 if isinstance(arg_defined, ClassicalArgument):
@@ -891,14 +1088,16 @@ class Interpreter:
                     qubit_name = get_identifier_name(arg_defined.name)
                     self.context.declare_qubit_alias(qubit_name, arg_passed)
 
-            return_value = None
             for statement in deepcopy(function_def.body):
-                visited = self.visit(statement)
                 if isinstance(statement, ReturnStatement):
-                    return_value = visited
+                    if statement.expression is not None:
+                        with self._expression_scope():
+                            expression = self._prepare_expression(statement.expression)
+                            returned_values = self._expression_values(expression)
                     break
+                self.visit(statement)
 
-            for arg_passed, arg_defined in zip(node.arguments, function_def.arguments):
+            for arg_passed, arg_defined in zip(argument_nodes, function_def.arguments):
                 if isinstance(arg_defined, ClassicalArgument) and isinstance(
                     arg_defined.type, ArrayReferenceType
                 ):
@@ -907,13 +1106,166 @@ class Interpreter:
                         identifier.indices = self.visit(identifier.indices)
                     else:
                         identifier = arg_passed
-                    reference_value = self.context.get_value(arg_defined.name.name)
-                    self.context.update_value(identifier, reference_value)
-                    self.context.track_mcm_dependency(
-                        get_identifier_name(identifier), reference_value
-                    )
+                    array_values.append((identifier, self._expression_values(arg_defined.name)))
 
-            return return_value
+        # Restore caller bindings before copying reference arguments back. The
+        # caller and parameter may legally have identical names.
+        for identifier, values in array_values:
+            by_path = dict(values)
+            for _ in self.context.iter_classical_scopes(identifier):
+                path = self.context.active_paths[0] if self.context.active_paths else None
+                self.context.update_value(identifier, by_path[path])
+                self.context.track_mcm_dependency(get_identifier_name(identifier), identifier)
+        return returned_values
+
+    @contextmanager
+    def _expression_scope(self):
+        start = len(self._expression_temporaries)
+        try:
+            yield
+        finally:
+            for name in self._expression_temporaries[start:]:
+                self.context.discard_temporary(name)
+            del self._expression_temporaries[start:]
+
+    def _expression_values(self, expression):
+        values = []
+        for _ in self.context.iter_classical_scopes(expression):
+            value = self.visit(deepcopy(expression))
+            paths = self.context.active_paths
+            values.extend((path, deepcopy(value)) for path in paths)
+            if not paths:
+                values.append((None, value))
+        return values
+
+    def _expression_result(self, values):
+        first = values[0][1]
+        if all(value == first for _, value in values):
+            return first
+        # These names cannot occur in source. Ordinary per-path bindings keep
+        # results alive only until the enclosing expression has consumed them.
+        name = f"@call_result_{self._next_expression_temporary}"
+        self._next_expression_temporary += 1
+        self._expression_temporaries.append(name)
+        self.context.declare_temporary(name, first)
+        self._set_temporary_values(name, values)
+        return Identifier(name)
+
+    def _set_temporary_values(self, name, values):
+        for path, value in values:
+            variable = path.get_variable(name) if path is not None else None
+            if variable is not None:
+                variable.value = value
+            else:
+                self.context.update_value(Identifier(name), value)
+        self.context.mark_mcm_dependent(name)
+
+    def _prepare_values(self, expressions, later=()):
+        """Preserve each value before a following operand can change its inputs."""
+        prepared = []
+        for index, expression in enumerate(expressions):
+            value = self._prepare_expression(expression)
+            following = expressions[index + 1 :] + list(later)
+            if self._has_function_call(following):
+                value = self._expression_result(self._expression_values(value))
+            prepared.append(value)
+        return prepared
+
+    def _prepare_modifiers(self, modifiers, later=()):
+        arguments = self._prepare_values([modifier.argument for modifier in modifiers], later)
+        prepared = []
+        for modifier, argument in zip(modifiers, arguments, strict=True):
+            modifier = copy(modifier)
+            modifier.argument = argument
+            prepared.append(modifier)
+        return prepared
+
+    def _prepare_reference(self, expression, later=()):
+        """Freeze reference indices, not the referenced array or qubit value."""
+        expression = copy(expression)
+        if isinstance(expression, IndexExpression):
+            if isinstance(expression.index, list):
+                expression.index = self._prepare_values(expression.index, later)
+            else:
+                expression.index = self._prepare_values([expression.index], later)[0]
+            expression.collection = self._prepare_reference(expression.collection, later)
+        elif isinstance(expression, IndexedIdentifier):
+            prepared = []
+            for index, indices in enumerate(expression.indices):
+                following = expression.indices[index + 1 :] + list(later)
+                if isinstance(indices, list):
+                    indices = self._prepare_values(indices, following)
+                else:
+                    indices = self._prepare_values([indices], following)[0]
+                prepared.append(indices)
+            expression.indices = prepared
+        return expression
+
+    def _prepare_expression(self, expression):
+        """Execute calls once, retaining per-path results in temporary bindings."""
+        if not self._has_function_call(expression):
+            return expression
+        if isinstance(expression, list):
+            return [self._prepare_expression(item) for item in expression]
+        if not isinstance(expression, QASMNode):
+            return expression
+        expression = deepcopy(expression)
+        if isinstance(expression, FunctionCall):
+            prepared = []
+            definition = None
+            if expression.name.name not in builtin_functions:
+                definition = self.context.get_subroutine_definition(expression.name.name)
+            for index, argument in enumerate(expression.arguments):
+                parameter = definition.arguments[index] if definition else None
+                by_reference = parameter is not None and (
+                    not isinstance(parameter, ClassicalArgument)
+                    or isinstance(parameter.type, ArrayReferenceType)
+                )
+                later = expression.arguments[index + 1 :]
+                value = (
+                    self._prepare_reference(argument, later)
+                    if by_reference
+                    else self._prepare_values([argument], later)[0]
+                )
+                prepared.append(value)
+            expression.arguments = prepared
+            if expression.name.name in builtin_functions:
+                return self._expression_result(self._expression_values(expression))
+            return self.visit(expression)
+        if isinstance(expression, BinaryExpression):
+            expression.lhs, expression.rhs = self._prepare_values([expression.lhs, expression.rhs])
+            return expression
+        if isinstance(expression, RangeDefinition):
+            expression.start, expression.end, expression.step = self._prepare_values(
+                [expression.start, expression.end, expression.step]
+            )
+            return expression
+        if isinstance(expression, (ArrayLiteral, DiscreteSet)):
+            expression.values = self._prepare_values(expression.values)
+            return expression
+        if isinstance(expression, (IndexExpression, IndexedIdentifier)):
+            return self._prepare_reference(expression)
+        for field in fields(expression):
+            if field.name == "span":
+                continue
+            value = getattr(expression, field.name)
+            if isinstance(value, QASMNode):
+                setattr(expression, field.name, self._prepare_expression(value))
+            elif isinstance(value, list):
+                setattr(expression, field.name, [self._prepare_expression(item) for item in value])
+        return expression
+
+    @staticmethod
+    def _has_function_call(expression):
+        if isinstance(expression, FunctionCall):
+            return True
+        if isinstance(expression, list):
+            return any(Interpreter._has_function_call(item) for item in expression)
+        return isinstance(expression, QASMNode) and any(
+            Interpreter._has_function_call(getattr(expression, field.name))
+            for field in fields(expression)
+            if field.name != "span"
+        )
 
     @visit.register
     def _(self, node: ReturnStatement) -> QASMNode | None:
