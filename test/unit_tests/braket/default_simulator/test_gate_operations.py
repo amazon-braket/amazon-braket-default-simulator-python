@@ -215,6 +215,21 @@ class TestResetApply:
         result = r.apply(state)
         np.testing.assert_array_almost_equal(result, np.array([1, 0, 0, 0], dtype=complex))
 
+    def test_reset_minus_state(self):
+        # (|0⟩ - |1⟩)/√2 → reset → |0⟩, even though the amplitudes sum to 0
+        state = np.array([1 / np.sqrt(2), -1 / np.sqrt(2)], dtype=complex)
+        np.testing.assert_array_almost_equal(Reset([0]).apply(state), [1, 0])
+
+    def test_reset_product_state(self):
+        # (|0⟩ - i|1⟩)/√2 ⊗ (0.6|0⟩ + 0.8i|1⟩) → reset qubit 0 → |0⟩ ⊗ (0.6|0⟩ + 0.8i|1⟩)
+        state = np.kron([1 / np.sqrt(2), -1j / np.sqrt(2)], [0.6, 0.8j])
+        np.testing.assert_array_almost_equal(Reset([0]).apply(state), [0.6, 0.8j, 0, 0])
+
+    def test_reset_entangled_qubit_raises(self):
+        state = np.array([1 / np.sqrt(2), 0, 0, 1 / np.sqrt(2)], dtype=complex)
+        with pytest.raises(ValueError, match="mixed state"):
+            Reset([0]).apply(state)
+
     def test_reset_multi_target_raises(self):
         # Reset with 2 targets raises ValueError
         r = Reset([0, 1])

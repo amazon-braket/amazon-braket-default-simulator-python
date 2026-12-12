@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from braket.default_simulator import gate_operations, observables
+from braket.default_simulator.density_matrix_simulation import DensityMatrixSimulation
 from braket.default_simulator.linalg_utils import controlled_matrix
 from braket.default_simulator.state_vector_simulation import StateVectorSimulation
 
@@ -627,3 +628,98 @@ def test_controlled_powered_gate(gate_class, power, qubit_count, targets, contro
     simulation = StateVectorSimulation(qubit_count, 0, 1)
     simulation.evolve(operations)
     assert np.allclose(simulation.state_vector, _reference_state_vector(operations, qubit_count))
+
+
+def _random_reset_operations(rng, qubit_count):
+    """Resets and projections of entangled qubits between random entangling layers"""
+
+    def entangling_layer():
+        rotations = [
+            gate_operations.U([qubit], *rng.uniform(0, 2 * np.pi, 3), ())
+            for qubit in range(qubit_count)
+        ]
+        return rotations + [
+            gate_operations.CX([qubit, qubit + 1]) for qubit in range(qubit_count - 1)
+        ]
+
+    qubits = [int(qubit) for qubit in rng.permutation(qubit_count)]
+    return [
+        *entangling_layer(),
+        gate_operations.Reset(qubits[:1]),
+        *entangling_layer(),
+        gate_operations.Projection(qubits[1:2], outcome=int(rng.integers(2))),
+        *entangling_layer(),
+        *[gate_operations.Reset([qubit]) for qubit in qubits[1:]],
+        *entangling_layer(),
+    ]
+
+
+@pytest.mark.parametrize("batch_size", [1, 10])
+@pytest.mark.parametrize("qubit_count", [2, 3, 4])
+@pytest.mark.parametrize("seed", range(10))
+def test_reset_matches_density_matrix_simulation(seed, qubit_count, batch_size):
+    operations = _random_reset_operations(np.random.default_rng(seed), qubit_count)
+    simulation = StateVectorSimulation(qubit_count, 0, batch_size)
+    simulation.evolve(operations)
+    expected = DensityMatrixSimulation(qubit_count, 0)
+    expected.evolve(operations)
+
+    assert np.allclose(simulation.density_matrix, expected.density_matrix)
+    assert np.allclose(simulation.probabilities, expected.probabilities)
+    observable = observables.TensorProduct([observables.PauliX([1]), observables.PauliY([0])])
+    assert np.isclose(simulation.expectation(observable), expected.expectation(observable))
+
+
+@pytest.mark.parametrize("batch_size", [1, 10])
+@pytest.mark.parametrize(
+    "preparation",
+    [
+        [],
+        [gate_operations.PauliX([0])],
+        [gate_operations.Hadamard([0])],
+        # The amplitudes of |-> sum to 0
+        [gate_operations.PauliX([0]), gate_operations.Hadamard([0])],
+    ],
+)
+def test_reset_unentangled_qubit_stays_pure(preparation, batch_size):
+    simulation = StateVectorSimulation(2, 0, batch_size)
+    simulation.evolve([*preparation, gate_operations.PauliY([1]), gate_operations.Reset([0])])
+    assert np.allclose(simulation.state_vector, [0, 1j, 0, 0])
+
+
+@pytest.mark.parametrize("batch_size", [1, 10])
+def test_reset_entangled_qubit_has_no_state_vector(batch_size):
+    simulation = StateVectorSimulation(2, 0, batch_size)
+    simulation.evolve(
+        [gate_operations.Hadamard([0]), gate_operations.CX([0, 1]), gate_operations.Reset([1])]
+    )
+    assert np.allclose(simulation.density_matrix, np.diag([0.5, 0, 0.5, 0]))
+    with pytest.raises(ValueError, match="state is mixed"):
+        _ = simulation.state_vector
+
+
+@pytest.mark.parametrize("batch_size", [1, 10])
+def test_repeated_reset_keeps_ensemble_small(batch_size):
+    # However often the ancilla is reused, the other qubit has a density matrix of rank 2 at most
+    simulation = StateVectorSimulation(2, 0, batch_size)
+    for _ in range(50):
+        simulation.evolve(
+            [
+                gate_operations.Hadamard([0]),
+                gate_operations.CX([0, 1]),
+                gate_operations.Reset([1]),
+            ]
+        )
+    assert len(simulation._ensemble) == 2
+    assert np.allclose(simulation.probabilities, [0.5, 0, 0.5, 0])
+
+
+def test_reset_all_qubits_together():
+    # Resetting these one at a time would need an ensemble of 2**6 members halfway through
+    qubit_count = 12
+    half = qubit_count // 2
+    simulation = StateVectorSimulation(qubit_count, 0, 1)
+    simulation.evolve([gate_operations.Hadamard([qubit]) for qubit in range(half)])
+    simulation.evolve([gate_operations.CX([qubit, qubit + half]) for qubit in range(half)])
+    simulation.evolve([gate_operations.Reset([qubit]) for qubit in range(qubit_count)])
+    assert np.allclose(simulation.state_vector, np.eye(1, 2**qubit_count)[0])

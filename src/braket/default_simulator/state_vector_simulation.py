@@ -11,8 +11,11 @@
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
 
+from itertools import groupby
+
 import numpy as np
 
+from braket.default_simulator.gate_operations import Projection, Reset
 from braket.default_simulator.operation import GateOperation, KrausOperation, Observable
 from braket.default_simulator.simulation import Simulation
 from braket.default_simulator.simulation_strategies import (
@@ -22,7 +25,7 @@ from braket.default_simulator.simulation_strategies import (
 
 
 class StateVectorSimulation(Simulation):
-    """
+    r"""
     This class tracks the evolution of a quantum system with `qubit_count` qubits.
     The state of system the evolves by application of `GateOperation`s using the `evolve()` method.
 
@@ -37,6 +40,11 @@ class StateVectorSimulation(Simulation):
     operations in the batches are the same as the original order of the operations. In most cases,
     tasks complete faster when run on a larger batch, but require more memory. For more details, see
     the module `batch_operation_strategy`.
+
+    Resetting a qubit that is entangled with the rest of the system leaves the system in a mixed
+    state. Such a state is stored as an ensemble of unnormalized state vectors :math:`\ket{\psi_k}`,
+    one in each row of `_state_vector`, with density matrix
+    :math:`\rho = \sum_k \ket{\psi_k}\bra{\psi_k}`.
     """
 
     def __init__(self, qubit_count: int, shots: int, batch_size: int):
@@ -71,9 +79,29 @@ class StateVectorSimulation(Simulation):
                 "(by default). You need to use the density matrix simulator: "
                 'LocalSimulator("braket_dm").'
             )
-        self._state_vector = StateVectorSimulation._apply_operations(
-            self._state_vector, self._qubit_count, operations, self._batch_size
-        )
+        states = self._ensemble
+        for operation_type, group in groupby(operations, key=_non_unitary_type):
+            if operation_type is Reset:
+                states = _reset(states, self._qubit_count, list(group))
+            elif operation_type is Projection:
+                for projection in group:
+                    states = _project(states, self._qubit_count, projection)
+            else:
+                gates = list(group)
+                evolved = [
+                    StateVectorSimulation._apply_operations(
+                        state, self._qubit_count, gates, self._batch_size
+                    )
+                    for state in states
+                ]
+                # Avoid copying the state when it is pure
+                states = np.stack(evolved) if len(evolved) > 1 else evolved[0][np.newaxis]
+        self._state_vector = states[0] if len(states) == 1 else states
+
+    @property
+    def _ensemble(self) -> np.ndarray:
+        """np.ndarray: The current state as an ensemble, with one state vector in each row."""
+        return np.atleast_2d(self._state_vector)
 
     def apply_observables(self, observables: list[Observable]) -> None:
         """Applies the diagonalizing matrices of the given observables
@@ -93,7 +121,7 @@ class StateVectorSimulation(Simulation):
             observable.diagonalizing_gates(self._qubit_count) for observable in observables
         ]
         self._post_observables = StateVectorSimulation._apply_operations(
-            self._state_vector, self._qubit_count, [*sum(operations, ())], self._batch_size
+            self.state_vector, self._qubit_count, [*sum(operations, ())], self._batch_size
         )
 
     @staticmethod
@@ -122,7 +150,16 @@ class StateVectorSimulation(Simulation):
 
         Note:
             Mutating this array will mutate the state of the simulation.
+
+        Raises:
+            ValueError: If the state is mixed, because a qubit was reset while entangled with others
         """
+        if self._state_vector.ndim > 1:
+            raise ValueError(
+                "The state is mixed because a qubit was reset while entangled with other qubits, "
+                "so it cannot be described by a state vector. "
+                "Request probabilities, expectation values or the density matrix instead."
+            )
         return self._state_vector
 
     @property
@@ -130,7 +167,7 @@ class StateVectorSimulation(Simulation):
         """
         np.ndarray: The density matrix specifying the current state of the simulation.
         """
-        return np.outer(self._state_vector, self._state_vector.conj())
+        return self._ensemble.T @ self._ensemble.conj()
 
     @property
     def state_with_observables(self) -> np.ndarray:
@@ -146,18 +183,18 @@ class StateVectorSimulation(Simulation):
 
     def expectation(self, observable: Observable) -> float:
         qubit_count = self._qubit_count
-        with_observables = observable.apply(np.reshape(self._state_vector, [2] * qubit_count))
-        return complex(
-            np.dot(self._state_vector.conj(), np.reshape(with_observables, 2**qubit_count))
-        ).real
+        return sum(
+            complex(np.vdot(state, observable.apply(np.reshape(state, [2] * qubit_count)))).real
+            for state in self._ensemble
+        )
 
     @property
     def probabilities(self) -> np.ndarray:
         """
         np.ndarray: The probabilities of each computational basis state of the current state
-            vector of the simulation.
+            of the simulation.
         """
-        return self._probabilities(self.state_vector)
+        return sum(self._probabilities(state) for state in self._ensemble)
 
     @staticmethod
     def _probabilities(state: np.ndarray) -> np.ndarray:
@@ -170,3 +207,87 @@ class StateVectorSimulation(Simulation):
             np.ndarray: The probabilities of each computational basis state.
         """
         return np.abs(state) ** 2
+
+
+def _non_unitary_type(operation: GateOperation) -> type[Reset] | type[Projection] | None:
+    """The type of an operation that is not a gate, and so needs the whole ensemble; else None."""
+    return next((kind for kind in (Reset, Projection) if isinstance(operation, kind)), None)
+
+
+def _project(states: np.ndarray, qubit_count: int, projection: Projection) -> np.ndarray:
+    """Projects a qubit onto a measurement outcome and normalizes the ensemble.
+
+    The norms of the members relative to each other are kept: they are the probabilities of the
+    members given the outcome.
+
+    Args:
+        states (np.ndarray): The ensemble, with one unnormalized state vector in each row
+        qubit_count (int): The number of qubits in the system
+        projection (Projection): The projection to apply
+
+    Returns:
+        np.ndarray: The ensemble after the projection
+    """
+    (qubit,) = projection.targets
+    projected = np.zeros_like(states)
+    kept = np.s_[:, :, projection.outcome]
+    split_on_qubit = (len(states), 2**qubit, 2, 2 ** (qubit_count - qubit - 1))
+    projected.reshape(split_on_qubit)[kept] = states.reshape(split_on_qubit)[kept]
+    norm = np.linalg.norm(projected)
+    return projected / norm if norm > 0 else projected
+
+
+def _reset(states: np.ndarray, qubit_count: int, resets: list[Reset]) -> np.ndarray:
+    r"""Resets qubits to :math:`\ket{0}`, whatever their state.
+
+    Resetting the qubits :math:`S` is the channel
+    :math:`\rho \mapsto \ket{0}\bra{0}_S \otimes \mathrm{Tr}_S(\rho)`. It turns each member
+    :math:`\ket{\psi_k}` of the ensemble into the members
+    :math:`\ket{0}_S \otimes \braket{s|\psi_k}`, one for each basis state :math:`s` of :math:`S`.
+
+    Args:
+        states (np.ndarray): The ensemble, with one unnormalized state vector in each row
+        qubit_count (int): The number of qubits in the system
+        resets (list[Reset]): Consecutive resets to apply. These are applied together because
+            resetting them one by one can need a much larger ensemble in between.
+
+    Returns:
+        np.ndarray: The ensemble after the resets, with as few members as possible
+    """
+    qubits = sorted({qubit for reset in resets for qubit in reset.targets})
+    axes = [qubit + 1 for qubit in qubits]
+    remaining = [2] * (qubit_count - len(qubits))
+
+    # One row for each pair of basis state s and member k, holding <s|psi_k>
+    branches = np.moveaxis(
+        states.reshape([-1] + [2] * qubit_count), axes, range(len(axes))
+    ).reshape(-1, 2 ** len(remaining))
+    branches = _compress(branches)
+
+    result = np.zeros([len(branches)] + [2] * qubit_count, dtype=complex)
+    np.moveaxis(result, axes, range(len(axes)))[(0,) * len(axes)] = branches.reshape(
+        [-1, *remaining]
+    )
+    return result.reshape(len(branches), -1)
+
+
+def _compress(states: np.ndarray) -> np.ndarray:
+    """Finds the smallest ensemble with the same density matrix as the given ensemble.
+
+    Args:
+        states (np.ndarray): The ensemble, with one unnormalized state vector in each row
+
+    Returns:
+        np.ndarray: An ensemble whose size is the rank of the density matrix
+    """
+    weights = np.linalg.norm(states, axis=1) ** 2
+    total = np.sum(weights)
+    cutoff = np.finfo(float).eps * total
+    if np.count_nonzero(weights > cutoff) > 1:
+        _, singular_values, vectors = np.linalg.svd(states, full_matrices=False)
+        rank = np.count_nonzero(singular_values**2 > cutoff)
+        if rank > 1:
+            return singular_values[:rank, np.newaxis] * vectors[:rank]
+    # The state is pure. Rescale a member instead of using a singular vector, whose phase is arbitrary
+    largest = np.argmax(weights)
+    return states[[largest]] * np.sqrt(total / weights[largest])

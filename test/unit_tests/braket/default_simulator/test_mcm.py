@@ -3189,6 +3189,26 @@ class TestMCMResetOperations:
         for key in counter:
             assert key[-1] == "0", f"q[1] should be 0 after reset in both branches, got {key}"
 
+    def test_measure_after_resetting_entangled_qubit(self, simulator):
+        """Reset half of a Bell pair, then copy the measured value of the other half onto it."""
+        qasm = """
+        OPENQASM 3.0;
+        bit[2] b;
+        qubit[2] q;
+        h q[0];
+        cnot q[0], q[1];
+        reset q[1];
+        b[0] = measure q[0];
+        if (b[0] == 1) {
+            x q[1];
+        }
+        b[1] = measure q[1];
+        """
+        result = simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=1000)
+        counter = Counter(["".join(m) for m in result.measurements])
+        assert set(counter) == {"00", "11"}
+        assert 400 < counter["00"] < 600
+
     def test_reset_inside_loop(self, simulator):
         """X then reset in a loop — qubit should always end at |0⟩."""
         qasm = """
