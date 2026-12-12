@@ -1797,3 +1797,35 @@ def test_output_mid_circuit_measurement_register_not_reported():
     assert all(output.keys() == {"r"} for output in result.outputs)
     assert {output["r"] for output in result.outputs} == {0, 1}
     assert result.measurements is None
+
+
+def test_reset_entangled_qubit():
+    qasm = """
+    OPENQASM 3.0;
+    qubit[2] q;
+    h q[0];
+    cnot q[0], q[1];
+    reset q[1];
+    h q[0];
+    #pragma braket result probability q
+    #pragma braket result expectation z(q[1])
+    """
+    result = StateVectorSimulator().run(OpenQASMProgram(source=qasm), shots=0)
+    assert np.allclose(result.resultTypes[0].value, [0.5, 0, 0.5, 0])
+    assert np.isclose(result.resultTypes[1].value, 1)
+
+
+def test_reset_entangled_qubit_with_shots_keeps_result_types():
+    qasm = """
+    OPENQASM 3.0;
+    qubit[2] q;
+    h q[0];
+    cnot q[0], q[1];
+    reset q[1];
+    #pragma braket result expectation x(q[0])
+    """
+    result = StateVectorSimulator().run(OpenQASMProgram(source=qasm), shots=1000)
+    assert len(result.resultTypes) == 1
+    # The reset leaves q[0] maximally mixed, so measuring x gives either outcome
+    counter = Counter(measurement[0] for measurement in result.measurements)
+    assert 400 < counter["0"] < 600
