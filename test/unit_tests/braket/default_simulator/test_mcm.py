@@ -5615,6 +5615,58 @@ class TestBranchedSubroutineQubitArguments:
         [
             (
                 """
+                def f(qubit[2] arg) {
+                    bit m;
+                    h arg[1];
+                    m = measure arg[1];
+                    if (m) { x arg[1]; }
+                    let r = arg;
+                    x r[0];
+                }
+                f(q);
+                x r;
+                """,
+                [1, 0, 1],
+            ),
+            (
+                """
+                let both = q ++ r;
+                def f(qubit[2] arg, qubit a, qubit b) {
+                    bit m;
+                    h a;
+                    m = measure a;
+                    if (m) { x a; }
+                    let both = a ++ b;
+                    x arg[1];
+                    x both[1];
+                }
+                f(both[1:2], q[0], q[1]);
+                """,
+                [0, 1, 1],
+            ),
+        ],
+    )
+    def test_alias_in_subroutine_after_branching(self, simulator, program, expected):
+        """An alias declared in a subroutine after a mid-circuit measurement refers to its own
+        qubits, and neither changes the arguments nor outlives the subroutine."""
+        qasm = f"""
+        OPENQASM 3.0;
+        qubit[2] q;
+        qubit r;
+        output bit[3] c;
+        {program}
+        c[0] = measure q[0];
+        c[1] = measure q[1];
+        c[2] = measure r;
+        """
+        result = simulator.run_openqasm(OpenQASMProgram(source=qasm, inputs={}), shots=100)
+        assert result.outputs == [{"c": expected}] * 100
+
+    @pytest.mark.parametrize(
+        "program, expected",
+        [
+            (
+                """
                 def f(qubit arg) {
                     bit m;
                     x arg;

@@ -801,6 +801,27 @@ class AbstractProgramContext(ABC):
         self.num_qubits += num_qubits
         self.declare_qubit_alias(name, Identifier(name))
 
+    def add_local_qubits(self, name: str, qubits: tuple[int, ...]) -> Identifier:
+        """
+        Add the qubits of an alias that is declared in an inner scope, such as a subroutine
+        body, under a register name that no program can use.
+
+        The qubit mapping is not scoped, so a register named ``name`` would replace a register
+        or alias of the same name from an enclosing scope, which arguments may refer to, and
+        would outlive the alias. The name holds the depth of the current scope, so an alias
+        with the same name in a nested scope gets its own register.
+
+        Args:
+            name (str): The name of the alias.
+            qubits (tuple[int, ...]): The indices of the qubits the alias refers to.
+
+        Returns:
+            Identifier: The identifier of the register that holds the qubits.
+        """
+        register = Identifier(f"{len(self.symbol_table._scopes) - 1}{name}")
+        self.qubit_mapping[register.name] = qubits
+        return register
+
     def get_qubits(self, qubits: Identifier | IndexedIdentifier) -> tuple[int]:
         """
         Get qubit indices from a qubit identifier, possibly referring to a sub-index of

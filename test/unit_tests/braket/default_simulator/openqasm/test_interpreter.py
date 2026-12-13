@@ -3136,6 +3136,96 @@ def _make_mcm_context():
     return MCMContext()
 
 
+def test_alias_of_subroutine_qubit_arguments():
+    qasm = """
+    def f(qubit[2] arg, qubit one) {
+        let a = arg;
+        let both = arg ++ one;
+        bit[2] b;
+        b[0] = measure a[1];
+        b[1] = measure both[2];
+    }
+    qubit[4] q;
+    f(q[1:2], q[0]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert circuit.measured_qubits == [2, 0]
+
+
+@pytest.mark.parametrize("alias", ["let r = arg;", "let r = arg ++ one;"])
+def test_alias_in_subroutine_named_like_register(alias):
+    """An alias declared in a subroutine with the name of a register refers to its own qubits
+    inside the subroutine, and the register is visible again after the subroutine returns."""
+    qasm = f"""
+    def f(qubit[2] arg, qubit one) {{
+        {alias}
+        x r[0];
+    }}
+    qubit[2] q;
+    qubit extra;
+    qubit r;
+    f(q, extra);
+    x r;
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [(0,), (3,)]
+
+
+def test_alias_in_subroutine_keeps_arguments():
+    """An alias declared in a subroutine does not change an argument that refers to an alias
+    of the same name in the caller."""
+    qasm = """
+    def f(qubit[2] arg, qubit a, qubit b) {
+        let both = a ++ b;
+        x arg[1];
+    }
+    qubit[2] q;
+    qubit[2] r;
+    let both = q ++ r;
+    f(both[2:3], q[0], r[0]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [(3,)]
+
+
+def test_aliases_named_alike_in_nested_subroutines():
+    qasm = """
+    def g(qubit a, qubit b) {
+        let both = b ++ a;
+        x both[0];
+    }
+    def f(qubit a, qubit b) {
+        let both = a ++ b;
+        g(both[0], both[1]);
+        x both[0];
+    }
+    qubit[2] q;
+    f(q[0], q[1]);
+    f(q[1], q[0]);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [
+        (1,),
+        (0,),
+        (0,),
+        (1,),
+    ]
+
+
+def test_alias_in_subroutine_index_out_of_range():
+    qasm = """
+    def f(qubit a, qubit b) {
+        let both = a ++ b;
+        x both[2];
+    }
+    qubit[2] q;
+    f(q[0], q[1]);
+    """
+    expected = "qubit register index `2` out of range for qubit register of length 2 `both`."
+    with pytest.raises(IndexError, match=re.escape(expected)):
+        Interpreter().build_circuit(qasm)
+
+
 def test_mcm_branching_statement_delegates_to_context():
     """When MCM is supported, if/else branching is delegated to the context."""
     ctx = _make_mcm_context()

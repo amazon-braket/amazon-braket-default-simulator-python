@@ -893,16 +893,23 @@ class Interpreter:
         alias_name = node.target.name
         if isinstance(node.value, Identifier):
             # Simple alias: let q1 = q
-            self.context.qubit_mapping[alias_name] = self.context.get_qubits(node.value)
-            self.context.declare_qubit_alias(alias_name, node.value)
+            target = self._qubit_alias_target(node.value) or node.value
+            qubits = self.context.get_qubits(target)
         elif isinstance(node.value, Concatenation):
             # Concatenation alias: let combined = q1 ++ q2
-            lhs_qubits = tuple(self.context.get_qubits(node.value.lhs))
-            rhs_qubits = tuple(self.context.get_qubits(node.value.rhs))
-            self.context.qubit_mapping[alias_name] = lhs_qubits + rhs_qubits
-            self.context.declare_qubit_alias(alias_name, Identifier(alias_name))
+            lhs = self._qubit_alias_target(node.value.lhs) or node.value.lhs
+            rhs = self._qubit_alias_target(node.value.rhs) or node.value.rhs
+            qubits = tuple(self.context.get_qubits(lhs)) + tuple(self.context.get_qubits(rhs))
+            # The qubits may come from several registers, so they get a register of their own.
+            target = None
         else:
             raise NotImplementedError(f"Alias with {type(node.value).__name__} is not supported")
+        if self.context.in_global_scope:
+            self.context.qubit_mapping[alias_name] = qubits
+            target = target or Identifier(alias_name)
+        elif target is None:
+            target = self.context.add_local_qubits(alias_name, qubits)
+        self.context.declare_qubit_alias(alias_name, target)
 
     @visit.register
     def _(self, node: Include) -> None:
