@@ -1683,6 +1683,64 @@ def test_gate_qubit_reg_size_mismatch():
         Interpreter().run(qasm)
 
 
+def test_gate_parameter_named_like_register():
+    """A gate parameter with the name of a register does not capture the register when the
+    register is passed to another parameter."""
+    qasm = """
+    gate g cin, tgt {
+        cnot cin, tgt;
+    }
+    qubit q0;
+    qubit cin;
+    g q0, cin;
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert len(circuit.instructions) == 1
+    assert isinstance(circuit.instructions[0], CX)
+    assert circuit.instructions[0].targets == (0, 1)
+
+
+def test_subroutine_parameters_named_like_other_registers():
+    qasm = """
+    def f(qubit[2] r, qubit[2] q) {
+        x q;
+    }
+    qubit[2] q;
+    qubit[2] r;
+    f(q, r);
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    assert [instruction.targets for instruction in circuit.instructions] == [(2,), (3,)]
+
+
+@pytest.mark.parametrize(
+    "qasm, targets",
+    [
+        (
+            "gate g a, b { cnot a, b; } qubit a; qubit[2] q; ctrl @ g a, q[0], q[1];",
+            (0, 1, 2),
+        ),
+        (
+            "gate g r, b { cnot r, b; } qubit[2] r; qubit[2] q; ctrl @ g r[0], q[0], q[1];",
+            (0, 2, 3),
+        ),
+        (
+            (
+                "gate inner a { x a; } gate outer a, b { ctrl @ inner a, b; } "
+                "qubit[2] a; qubit b; ctrl @ outer a[1], a[0], b;"
+            ),
+            (1, 0, 2),
+        ),
+    ],
+)
+def test_control_qubit_named_like_gate_parameter(qasm, targets):
+    """A control qubit added to the body of a gate is not captured by a gate parameter with
+    the name of its register."""
+    circuit = Interpreter().build_circuit(qasm)
+    assert len(circuit.instructions) == 1
+    assert circuit.instructions[0].targets == targets
+
+
 # noqa: E501
 def test_unitary_pragma():
     qasm = """
@@ -2080,6 +2138,7 @@ def test_noise():
     (
         "const int x = 4;",
         "qubit[2] q; h q[0:1];",
+        "qubit[3] q; x q[{0, 2}];",
         "gate my_x q { x q; }",
         "qubit[2] q; ctrl @ x q[0], q[1];",
         "qubit q; if (1) { x q; }",
