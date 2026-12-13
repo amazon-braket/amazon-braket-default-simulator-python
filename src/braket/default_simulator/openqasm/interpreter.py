@@ -51,6 +51,7 @@ from ._helpers.quantum import (
     invert_phase,
     is_controlled,
     is_inverted,
+    is_power_known,
     modify_body,
 )
 from .circuit import Circuit
@@ -457,7 +458,12 @@ class Interpreter:
                 statement.arguments = self.visit(statement.arguments)
                 statement.modifiers = self.visit(statement.modifiers)
                 statement.qubits = self.visit(statement.qubits)
-                if self.context.is_builtin_gate(gate_name):
+                if self.context.is_builtin_gate(gate_name) or (
+                    not is_power_known(statement.modifiers)
+                    and len(self.context.get_gate_definition(gate_name).body) > 1
+                ):
+                    # A power set by a parameter repeats the gate's body once the
+                    # parameter is known, so the gate is inlined when it is called.
                     inlined_body.append(statement)
                 else:
                     with self.context.enter_scope():
