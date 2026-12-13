@@ -2543,6 +2543,21 @@ def test_measure_qubit_twice_with_bare_measure():
     assert 0 in circuit.measured_qubits
 
 
+@pytest.mark.parametrize(
+    "measurement",
+    [
+        "bit[2] b; b = measure q[1:2];",
+        "bit b; b = measure q[{2}];",
+        "let view = q; bit b; b = measure view[2];",
+    ],
+)
+def test_measured_qubits_are_ints(measurement):
+    """Measured qubits are plain ints however they are indexed, so results can serialize."""
+    circuit = Interpreter().build_circuit(f"qubit[3] q; {measurement}")
+    assert circuit.measured_qubits
+    assert all(type(qubit) is int for qubit in circuit.measured_qubits)
+
+
 def test_measure_invalid_qubit():
     qasm = """
     bit[1] b;
