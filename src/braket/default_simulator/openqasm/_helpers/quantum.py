@@ -11,6 +11,8 @@
 # ANY KIND, either express or implied. See the License for the specific
 # language governing permissions and limitations under the License.
 
+from copy import deepcopy
+
 from ..parser.openqasm_ast import (
     FloatLiteral,
     GateModifierName,
@@ -88,6 +90,24 @@ def get_pow_modifiers(modifiers: list[QuantumGateModifier]) -> list[QuantumGateM
     return [mod for mod in modifiers if mod.modifier == GateModifierName.pow]
 
 
+def is_power_known(modifiers: list[QuantumGateModifier]) -> bool:
+    """Whether the exponent of every power modifier is a number, rather than a parameter
+    of a gate definition that is only known when the gate is called."""
+    return all(
+        isinstance(mod.argument, (IntegerLiteral, FloatLiteral))
+        for mod in get_pow_modifiers(modifiers)
+    )
+
+
+def _as_integer(value) -> int | None:
+    """``value`` as an int if it is a whole number, else None (also for a symbol)."""
+    try:
+        number = float(value)
+    except TypeError:
+        return None
+    return int(number) if number.is_integer() else None
+
+
 def modify_body(
     body: list[QuantumStatement],
     do_invert: bool,
@@ -95,7 +115,26 @@ def modify_body(
     ctrl_qubits: list[Identifier],
     pow_modifiers: list[QuantumGateModifier],
 ) -> list[QuantumStatement]:
-    """Apply modifiers information to the definition body of a quantum gate"""
+    """Apply modifiers information to the definition body of a quantum gate.
+
+    ``pow(k) @ g`` is ``g`` applied k times, or ``inv @ g`` applied -k times for a
+    negative k, so a body of several statements is repeated. Only a body of one statement
+    takes a power that is not an integer, which is passed on to that statement.
+    """
+    if pow_modifiers and len(body) > 1:
+        power = 1
+        for mod in pow_modifiers:
+            power *= mod.argument.value
+        repetitions = _as_integer(power)
+        if repetitions is None:
+            raise ValueError(
+                f"pow({power}) is not supported on a gate whose body has more than one "
+                "statement: only an integer power can be applied to it."
+            )
+        if repetitions < 0:
+            do_invert = not do_invert
+        body = [deepcopy(statement) for _ in range(abs(repetitions)) for statement in body]
+        pow_modifiers = []
     if do_invert:
         body = list(reversed(body))
         for s in body:
