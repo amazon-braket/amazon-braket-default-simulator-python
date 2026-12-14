@@ -1155,6 +1155,48 @@ def test_no_neg_ctrl_phase():
         Interpreter().run(qasm)
 
 
+def _state_after(gate_calls):
+    qasm = f"""
+    gate pp a {{ gphase(π/4); }}
+    gate xp a {{ x a; gphase(π/8); }}
+    gate cpp c, a {{ ctrl @ pp c, a; }}
+    qubit[3] q;
+    h q[0];
+    h q[1];
+    rx(0.3) q[2];
+    {gate_calls}
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    simulation = StateVectorSimulation(3, 1, 1)
+    simulation.evolve(circuit.instructions)
+    return simulation.state_vector
+
+
+@pytest.mark.parametrize(
+    "gate_call, expected",
+    (
+        ("ctrl @ pp q[0], q[2];", "ctrl @ gphase(π/4) q[0];"),
+        ("inv @ ctrl @ pp q[0], q[2];", "ctrl @ gphase(-π/4) q[0];"),
+        ("ctrl @ inv @ pp q[0], q[2];", "ctrl @ gphase(-π/4) q[0];"),
+        ("ctrl @ pow(2) @ pp q[0], q[2];", "ctrl @ gphase(π/2) q[0];"),
+        ("ctrl(2) @ pp q[0], q[1], q[2];", "ctrl(2) @ gphase(π/4) q[0], q[1];"),
+        ("ctrl @ xp q[0], q[2];", "cnot q[0], q[2]; ctrl @ gphase(π/8) q[0];"),
+        ("cpp q[0], q[2];", "ctrl @ gphase(π/4) q[0];"),
+        ("ctrl @ cpp q[1], q[0], q[2];", "ctrl(2) @ gphase(π/4) q[1], q[0];"),
+        ("ctrl @ pow(2) @ gphase(π/4) q[0];", "ctrl @ gphase(π/2) q[0];"),
+    ),
+)
+def test_controlled_gate_keeps_the_phase_of_its_body(gate_call, expected):
+    """The global phase of a gate's body is a relative phase once the gate is controlled."""
+    assert np.allclose(_state_after(gate_call), _state_after(expected))
+
+
+def test_negctrl_gate_with_a_phase_in_its_body():
+    no_negctrl = "negctrl modifier undefined for gphase operation"
+    with pytest.raises(ValueError, match=no_negctrl):
+        _state_after("negctrl @ pp q[0], q[2];")
+
+
 def test_if():
     qasm = """
     int[8] two = 2;
