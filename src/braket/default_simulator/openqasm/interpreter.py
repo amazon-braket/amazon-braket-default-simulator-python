@@ -568,7 +568,7 @@ class Interpreter:
                     self.context.declare_variable(param_defined.name, FloatLiteral, param_called)
 
                 for statement in deepcopy(modified_gate_body):
-                    if isinstance(statement, QuantumGate):
+                    if isinstance(statement, QuantumGate) or is_controlled(statement):
                         self.visit(statement)
                     else:  # QuantumPhase
                         phase = self.visit(statement.argument)

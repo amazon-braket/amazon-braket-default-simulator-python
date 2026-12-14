@@ -63,7 +63,7 @@ def convert_phase_to_gate(controlled_phase: QuantumPhase) -> QuantumGate:
     else:
         ctrl_modifiers[-1].argument.value -= 1
     return QuantumGate(
-        ctrl_modifiers,
+        ctrl_modifiers + get_pow_modifiers(controlled_phase.modifiers),
         Identifier("U"),
         [
             IntegerLiteral(0),
@@ -101,7 +101,7 @@ def modify_body(
         for s in body:
             s.modifiers.insert(0, QuantumGateModifier(GateModifierName.inv, None))
     for s in body:
-        if isinstance(s, QuantumGate) or is_controlled(s):
-            s.modifiers = ctrl_modifiers + pow_modifiers + s.modifiers
-            s.qubits = ctrl_qubits + s.qubits
+        # A global phase in the body is a relative phase on the control qubits.
+        s.modifiers = ctrl_modifiers + pow_modifiers + s.modifiers
+        s.qubits = ctrl_qubits + s.qubits
     return body
