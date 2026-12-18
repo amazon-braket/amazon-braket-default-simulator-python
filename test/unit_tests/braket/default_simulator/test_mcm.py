@@ -585,7 +585,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=1000)
+        result = simulator.run_openqasm(program, shots=2800)
 
         # Dynamic circuit features analysis:
         # - rx(π/4) applied to q[0], ry(π/2) applied to q[1]
@@ -603,7 +603,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         # Verify circuit executed successfully
         total = sum(counter.values())
-        assert total == 1000, f"Expected 1000 measurements, got {total}"
+        assert total == 2800, f"Expected 2800 measurements, got {total}"
 
         # Each outcome should have some probability (exact analysis complex due to rotations)
         for outcome in counter:
