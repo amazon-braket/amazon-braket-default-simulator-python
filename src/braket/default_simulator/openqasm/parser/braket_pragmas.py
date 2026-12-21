@@ -39,7 +39,7 @@ class BraketPragmaNodeVisitor(BraketPragmasParserVisitor):
     for use by the Interpreter
     """
 
-    def __init__(self, qubit_table: "QubitTable"):  # noqa: F821
+    def __init__(self, qubit_table: "QubitTable"):  # ruff: ignore[undefined-name]
         self.qubit_table = qubit_table
 
     def visitNoArgResultType(self, ctx: BraketPragmasParser.NoArgResultTypeContext) -> Results:
@@ -219,7 +219,7 @@ class BraketPragmaNodeVisitor(BraketPragmasParserVisitor):
         return [float(prob.symbol.text) for prob in ctx.children[::2]]
 
 
-def parse_braket_pragma(pragma_body: str, qubit_table: "QubitTable"):  # noqa: F821
+def parse_braket_pragma(pragma_body: str, qubit_table: "QubitTable"):  # ruff: ignore[undefined-name]
     """Parse braket pragma and return relevant information.
 
     Pragma types include:
