@@ -842,6 +842,26 @@ def test_gate_def():
     )
 
 
+def test_gate_redefinition():
+    qasm = """
+    gate myg a { x a; }
+    gate myg a { z a; }
+    """
+    with pytest.raises(ValueError, match="Gate myg is already defined"):
+        Interpreter().run(qasm)
+
+
+def test_gate_redefinition_after_include(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("stdgates.inc").write_text("gate x a { U(π, 0, π) a; }", encoding="utf-8")
+    qasm = """
+    include "stdgates.inc";
+    gate x a { z a; }
+    """
+    with pytest.raises(ValueError, match="Gate x is already defined"):
+        Interpreter().run(qasm)
+
+
 def test_gate_undef():
     qasm = """
     gate x a { undef_y a; }
