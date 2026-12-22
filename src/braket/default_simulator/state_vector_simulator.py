@@ -101,6 +101,7 @@ class StateVectorSimulator(BaseLocalSimulator):
                             "yy",
                             "z",
                             "zz",
+                            "reset",
                         ],
                         "supportedResultTypes": [
                             {
@@ -173,6 +174,7 @@ class StateVectorSimulator(BaseLocalSimulator):
                             "yy",
                             "z",
                             "zz",
+                            "reset",
                         ],
                         "supportedModifiers": [
                             {
