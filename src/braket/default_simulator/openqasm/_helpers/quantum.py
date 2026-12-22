@@ -118,23 +118,25 @@ def modify_body(
     """Apply modifiers information to the definition body of a quantum gate.
 
     ``pow(k) @ g`` is ``g`` applied k times, or ``inv @ g`` applied -k times for a
-    negative k, so a body of several statements is repeated. Only a body of one statement
-    takes a power that is not an integer, which is passed on to that statement.
+    negative k, so a body of several statements is repeated. A power that is not an
+    integer is passed on to the gate in the body, so there can be only one. Global phases
+    next to it are fine, since they commute with it.
     """
     if pow_modifiers and len(body) > 1:
         power = 1
         for mod in pow_modifiers:
             power *= mod.argument.value
         repetitions = _as_integer(power)
-        if repetitions is None:
+        if repetitions is not None:
+            if repetitions < 0:
+                do_invert = not do_invert
+            body = [deepcopy(statement) for _ in range(abs(repetitions)) for statement in body]
+            pow_modifiers = []
+        elif sum(isinstance(s, QuantumGate) or is_controlled(s) for s in body) > 1:
             raise ValueError(
                 f"pow({power}) is not supported on a gate whose body has more than one "
                 "statement: only an integer power can be applied to it."
             )
-        if repetitions < 0:
-            do_invert = not do_invert
-        body = [deepcopy(statement) for _ in range(abs(repetitions)) for statement in body]
-        pow_modifiers = []
     if do_invert:
         body = list(reversed(body))
         for s in body:

@@ -1161,6 +1161,21 @@ def test_non_integer_pow_of_a_gate_of_several_statements(gate_call, power):
         _final_state(gate_call)
 
 
+def test_non_integer_pow_of_a_gate_with_a_global_phase():
+    """stdgates.inc defines x and sx like this."""
+    qasm = """
+    gate x a { U(π, 0, π) a; gphase(-π/2); }
+    gate sx a { pow(0.5) @ x a; }
+    qubit q;
+    sx q;
+    vi q;
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    simulation = StateVectorSimulation(1, 1, 1)
+    simulation.evolve(circuit.instructions)
+    assert np.allclose(simulation.probabilities, [1, 0])
+
+
 def test_symbolic_pow_of_a_gate_of_several_statements():
     qasm = """
     input float k;
