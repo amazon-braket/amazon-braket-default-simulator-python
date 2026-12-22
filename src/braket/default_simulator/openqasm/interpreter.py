@@ -774,37 +774,39 @@ class Interpreter:
     @visit.register
     def _(self, node: WhileLoop) -> None:
         self._uses_advanced_language_features = True
-        if self.context.supports_midcircuit_measurement and self.context.is_mcm_dependent(
-            node.while_condition
+        iterations = 0
+        while not (
+            self.context.supports_midcircuit_measurement
+            and self.context.is_mcm_dependent(node.while_condition)
         ):
-            gen = self.context.evaluate_while_condition(node.while_condition)
-            for _ in gen:
-                try:
-                    self.visit(deepcopy(node.block))
-                except _BreakSignal:
-                    self.context.handle_loop_break()
-                    gen.close()
-                    break
-                except _ContinueSignal:
-                    self.context.handle_loop_continue()
-                    continue
-        else:
-            iterations = 0
-            while cast_to(BooleanLiteral, self.visit(node.while_condition)).value:
-                iterations += 1
-                if _MAX_LOOP_ITERATIONS > 0 and iterations > _MAX_LOOP_ITERATIONS:
-                    raise RuntimeError(
-                        f"While loop exceeded {_MAX_LOOP_ITERATIONS} iterations "
-                        f"during static unrolling. The loop condition may never become false."
-                    )
-                try:
-                    self.visit(deepcopy(node.block))
-                except _BreakSignal:
-                    self.context.handle_loop_break()
-                    break
-                except _ContinueSignal:
-                    self.context.handle_loop_continue()
-                    continue
+            if not cast_to(BooleanLiteral, self.visit(node.while_condition)).value:
+                return
+            iterations += 1
+            if _MAX_LOOP_ITERATIONS > 0 and iterations > _MAX_LOOP_ITERATIONS:
+                raise RuntimeError(
+                    f"While loop exceeded {_MAX_LOOP_ITERATIONS} iterations "
+                    f"during static unrolling. The loop condition may never become false."
+                )
+            try:
+                self.visit(deepcopy(node.block))
+            except _BreakSignal:
+                self.context.handle_loop_break()
+                return
+            except _ContinueSignal:
+                self.context.handle_loop_continue()
+                continue
+
+        gen = self.context.evaluate_while_condition(node.while_condition)
+        for _ in gen:
+            try:
+                self.visit(deepcopy(node.block))
+            except _BreakSignal:
+                self.context.handle_loop_break()
+                gen.close()
+                break
+            except _ContinueSignal:
+                self.context.handle_loop_continue()
+                continue
 
     @visit.register
     def _(self, node: BreakStatement) -> None:
