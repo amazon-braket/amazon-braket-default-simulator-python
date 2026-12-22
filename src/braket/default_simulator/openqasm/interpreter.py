@@ -45,7 +45,7 @@ from ._helpers.functions import (
     get_operator_of_assignment_operator,
 )
 from ._helpers.quantum import (
-    convert_phase_to_gate,
+    convert_phase_to_gates,
     get_ctrl_modifiers,
     get_pow_modifiers,
     invert_phase,
@@ -444,14 +444,10 @@ class Interpreter:
             if isinstance(statement, QuantumPhase):
                 statement.argument = self.visit(statement.argument)
                 statement.modifiers = self.visit(statement.modifiers)
+                statement.qubits = self.visit(statement.qubits)
                 if is_inverted(statement):
                     statement = invert_phase(statement)
-                if is_controlled(statement):
-                    statement = convert_phase_to_gate(statement)
-                # statement is a quantum phase instruction
-                else:
-                    inlined_body.append(statement)
-            # this includes converted phase instructions
+                inlined_body.append(statement)
             if isinstance(statement, QuantumGate):
                 gate_name = statement.name.name
                 statement.arguments = self.visit(statement.arguments)
@@ -581,7 +577,7 @@ class Interpreter:
         if is_inverted(node):
             node = invert_phase(node)
         if is_controlled(node):
-            self.visit(convert_phase_to_gate(node))
+            self.visit(convert_phase_to_gates(node))
         else:
             self.handle_phase(node.argument)
 

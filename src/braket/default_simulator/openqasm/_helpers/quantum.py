@@ -21,6 +21,7 @@ from ..parser.openqasm_ast import (
     QuantumPhase,
     QuantumStatement,
 )
+from .builtins import BuiltinConstants
 
 
 def invert_phase(phase: QuantumPhase) -> QuantumPhase:
@@ -52,17 +53,15 @@ def is_controlled(phase: QuantumPhase) -> bool:
     return False
 
 
-def convert_phase_to_gate(controlled_phase: QuantumPhase) -> QuantumGate:
-    """Convert a controlled quantum phase into a quantum gate"""
-    ctrl_modifiers = get_ctrl_modifiers(controlled_phase.modifiers)
-    first_ctrl_modifier = ctrl_modifiers[-1]
-    if first_ctrl_modifier.modifier == GateModifierName.negctrl:
-        raise ValueError("negctrl modifier undefined for gphase operation")
-    if first_ctrl_modifier.argument.value == 1:
-        ctrl_modifiers.pop()
-    else:
-        ctrl_modifiers[-1].argument.value -= 1
-    return QuantumGate(
+def convert_phase_to_gates(controlled_phase: QuantumPhase) -> list[QuantumGate]:
+    """Convert a controlled quantum phase into an equivalent sequence of quantum gates"""
+    *ctrl_modifiers, last_ctrl = get_ctrl_modifiers(controlled_phase.modifiers)
+    if last_ctrl.argument.value > 1:
+        # A new modifier, since the statements of a gate's body share theirs.
+        ctrl_modifiers.append(
+            QuantumGateModifier(last_ctrl.modifier, IntegerLiteral(last_ctrl.argument.value - 1))
+        )
+    phase_shift = QuantumGate(
         ctrl_modifiers + get_pow_modifiers(controlled_phase.modifiers),
         Identifier("U"),
         [
@@ -72,6 +71,14 @@ def convert_phase_to_gate(controlled_phase: QuantumPhase) -> QuantumGate:
         ],
         controlled_phase.qubits,
     )
+    if last_ctrl.modifier == GateModifierName.ctrl:
+        return [phase_shift]
+    # U(0, 0, a) puts the phase on |1>; flipping the qubit around it puts the phase on |0>.
+    pi = BuiltinConstants.PI.value
+    flip = QuantumGate(
+        [], Identifier("U"), [pi, IntegerLiteral(0), pi], controlled_phase.qubits[-1:]
+    )
+    return [flip, phase_shift, flip]
 
 
 def get_ctrl_modifiers(modifiers: list[QuantumGateModifier]) -> list[QuantumGateModifier]:
