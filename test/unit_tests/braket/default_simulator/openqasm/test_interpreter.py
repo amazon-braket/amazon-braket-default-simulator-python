@@ -22,6 +22,7 @@ from sympy import Symbol
 
 from braket.default_simulator import StateVectorSimulation
 from braket.default_simulator.gate_operations import (
+    BRAKET_GATES,
     CX,
     GPhase,
     Hadamard,
@@ -1181,6 +1182,7 @@ def _state_after(gate_calls):
         ("ctrl @ pow(2) @ pp q[0], q[2];", "ctrl @ gphase(π/2) q[0];"),
         ("ctrl(2) @ pp q[0], q[1], q[2];", "ctrl(2) @ gphase(π/4) q[0], q[1];"),
         ("ctrl @ xp q[0], q[2];", "cnot q[0], q[2]; ctrl @ gphase(π/8) q[0];"),
+        ("inv @ ctrl @ px q[0], q[2];", "cnot q[0], q[2]; ctrl @ gphase(-π/8) q[0];"),
         (
             "ctrl(2) @ px q[0], q[1], q[2];",
             "ctrl(2) @ gphase(π/8) q[0], q[1]; ccnot q[0], q[1], q[2];",
@@ -1362,7 +1364,44 @@ gate u3(θ, φ, λ) q { gphase(-(φ+λ)/2); U(θ, φ, λ) q; }
             "u1",
             "u2",
             "u3",
-        }.issubset(context.gate_table.current_scope.keys())
+        }.issubset(context.gate_table.current_scope.keys() | BRAKET_GATES.keys())
+
+
+@pytest.mark.parametrize(
+    "gate_call, expected",
+    (
+        ("cx q[0], q[2];", "cnot q[0], q[2];"),
+        ("ch q[0], q[2];", "ctrl @ h q[0], q[2];"),
+        ("crx(π/3) q[0], q[2];", "ctrl @ rx(π/3) q[0], q[2];"),
+        ("crz(π/3) q[0], q[2];", "ctrl @ rz(π/3) q[0], q[2];"),
+        ("ccx q[0], q[1], q[2];", "ccnot q[0], q[1], q[2];"),
+    ),
+)
+def test_controlled_gates_of_stdgates(gate_call, expected, tmp_path, monkeypatch):
+    """The phases of x, h and rx in the file must not end up on the control qubits."""
+    (tmp_path / "stdgates.inc").write_text(
+        """
+        gate x a { U(π, 0, π) a; gphase(-π/2);}
+        gate h a { U(π/2, 0, π) a; gphase(-π/4);}
+        gate rx(θ) a { U(θ, -π/2, π/2) a; gphase(-θ/2);}
+        gate rz(λ) a { gphase(-λ/2); U(0, 0, λ) a; }
+        gate cx a, b { ctrl @ x a, b; }
+        gate ch a, b { ctrl @ h a, b; }
+        gate crx(θ) a, b { ctrl @ rx(θ) a, b; }
+        gate crz(θ) a, b { ctrl @ rz(θ) a, b; }
+        gate ccx a, b, c { ctrl @ ctrl @ x a, b, c; }
+        """,
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    state = _state_after(f'include "stdgates.inc"; {gate_call}')
+    assert np.allclose(state, _state_after(expected))
+
+
+def test_include_of_other_files_replaces_builtin_gates(tmp_path, monkeypatch):
+    (tmp_path / "gates.inc").write_text("gate x a { h a; }", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert np.allclose(_state_after('include "gates.inc"; x q[0];'), _state_after("h q[0];"))
 
 
 def test_adder():

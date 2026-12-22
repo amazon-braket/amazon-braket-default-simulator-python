@@ -17,6 +17,7 @@ from dataclasses import fields
 from enum import StrEnum
 from functools import singledispatchmethod
 from logging import Logger, getLogger
+from pathlib import Path
 
 import numpy as np
 from sympy import Symbol
@@ -831,7 +832,17 @@ class Interpreter:
     def _(self, node: Include) -> None:
         self._uses_advanced_language_features = True
         with open(node.filename, encoding="utf-8") as f:
-            self.visit(parse(f.read()))
+            included = parse(f.read())
+        if Path(node.filename).name == "stdgates.inc":
+            # The file's x, h, rx, ... cancel the phase e^{iθ/2} that U has in the specification
+            # but not here, which is wrong once they are controlled. Keep the built-in gates.
+            included.statements = [
+                statement
+                for statement in included.statements
+                if not isinstance(statement, QuantumGateDefinition)
+                or not self.context.is_builtin_gate(statement.name.name)
+            ]
+        self.visit(included)
 
     @visit.register
     def _(self, node: Pragma) -> None:
