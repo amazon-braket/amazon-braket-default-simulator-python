@@ -13,23 +13,23 @@
 
 # Execute initialization code in the gate_operations and noise_operations module
 
-from braket.default_simulator import (  # noqa: F401
+from braket.default_simulator import (  # ruff: ignore[unused-import]
     gate_operations,
     noise_operations,
     observables,
     result_types,
 )
-from braket.default_simulator.density_matrix_simulation import DensityMatrixSimulation  # noqa: F401
-from braket.default_simulator.density_matrix_simulator import DensityMatrixSimulator  # noqa: F401
-from braket.default_simulator.operation import (  # noqa: F401
+from braket.default_simulator.density_matrix_simulation import DensityMatrixSimulation  # ruff: ignore[unused-import]
+from braket.default_simulator.density_matrix_simulator import DensityMatrixSimulator  # ruff: ignore[unused-import]
+from braket.default_simulator.operation import (  # ruff: ignore[unused-import]
     GateOperation,
     KrausOperation,
     Observable,
 )
-from braket.default_simulator.state_vector_simulation import StateVectorSimulation  # noqa: F401
-from braket.default_simulator.state_vector_simulator import (  # noqa: F401
+from braket.default_simulator.state_vector_simulation import StateVectorSimulation  # ruff: ignore[unused-import]
+from braket.default_simulator.state_vector_simulator import (  # ruff: ignore[unused-import]
     DefaultSimulator,
     StateVectorSimulator,
 )
 
-from ._version import __version__  # noqa: F401
+from ._version import __version__  # ruff: ignore[unused-import]

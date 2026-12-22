@@ -243,7 +243,7 @@ class Hermitian(Observable):
     """Arbitrary Hermitian observable"""
 
     # Cache of eigenpairs for each used Hermitian matrix
-    _eigenpairs = {}  # noqa: RUF012
+    _eigenpairs = {}  # ruff: ignore[mutable-class-default]
 
     def __init__(self, matrix: np.ndarray, targets: list[int] | None = None):
         clone = np.array(matrix, dtype=complex)
