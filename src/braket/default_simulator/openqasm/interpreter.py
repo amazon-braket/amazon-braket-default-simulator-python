@@ -17,6 +17,7 @@ from dataclasses import fields
 from enum import StrEnum
 from functools import singledispatchmethod
 from logging import Logger, getLogger
+from pathlib import Path
 
 import numpy as np
 from sympy import Symbol
@@ -45,7 +46,7 @@ from ._helpers.functions import (
     get_operator_of_assignment_operator,
 )
 from ._helpers.quantum import (
-    convert_phase_to_gate,
+    convert_phase_to_gates,
     get_ctrl_modifiers,
     get_pow_modifiers,
     invert_phase,
@@ -444,14 +445,10 @@ class Interpreter:
             if isinstance(statement, QuantumPhase):
                 statement.argument = self.visit(statement.argument)
                 statement.modifiers = self.visit(statement.modifiers)
+                statement.qubits = self.visit(statement.qubits)
                 if is_inverted(statement):
                     statement = invert_phase(statement)
-                if is_controlled(statement):
-                    statement = convert_phase_to_gate(statement)
-                # statement is a quantum phase instruction
-                else:
-                    inlined_body.append(statement)
-            # this includes converted phase instructions
+                inlined_body.append(statement)
             if isinstance(statement, QuantumGate):
                 gate_name = statement.name.name
                 statement.arguments = self.visit(statement.arguments)
@@ -568,7 +565,7 @@ class Interpreter:
                     self.context.declare_variable(param_defined.name, FloatLiteral, param_called)
 
                 for statement in deepcopy(modified_gate_body):
-                    if isinstance(statement, QuantumGate):
+                    if isinstance(statement, QuantumGate) or is_controlled(statement):
                         self.visit(statement)
                     else:  # QuantumPhase
                         phase = self.visit(statement.argument)
@@ -581,7 +578,7 @@ class Interpreter:
         if is_inverted(node):
             node = invert_phase(node)
         if is_controlled(node):
-            self.visit(convert_phase_to_gate(node))
+            self.visit(convert_phase_to_gates(node))
         else:
             self.handle_phase(node.argument)
 
@@ -835,7 +832,17 @@ class Interpreter:
     def _(self, node: Include) -> None:
         self._uses_advanced_language_features = True
         with open(node.filename, encoding="utf-8") as f:
-            self.visit(parse(f.read()))
+            included = parse(f.read())
+        if Path(node.filename).name == "stdgates.inc":
+            # The file's x, h, rx, ... cancel the phase e^{iθ/2} that U has in the specification
+            # but not here, which is wrong once they are controlled. Keep the built-in gates.
+            included.statements = [
+                statement
+                for statement in included.statements
+                if not isinstance(statement, QuantumGateDefinition)
+                or not self.context.is_builtin_gate(statement.name.name)
+            ]
+        self.visit(included)
 
     @visit.register
     def _(self, node: Pragma) -> None:

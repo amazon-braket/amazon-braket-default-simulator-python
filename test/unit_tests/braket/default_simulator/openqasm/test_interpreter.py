@@ -22,6 +22,7 @@ from sympy import Symbol
 
 from braket.default_simulator import StateVectorSimulation
 from braket.default_simulator.gate_operations import (
+    BRAKET_GATES,
     CX,
     GPhase,
     Hadamard,
@@ -1164,15 +1165,81 @@ def test_gphase():
     assert np.allclose(simulation.state_vector, [-1 / np.sqrt(2), 0, 0, 1 / np.sqrt(2)])
 
 
-def test_no_neg_ctrl_phase():
+def test_ctrl_phase_does_not_change_the_number_of_controls():
     qasm = """
-    gate bad_phase a {
-        negctrl @ gphase(π/2);
-    }
+    int[8] two = 2;
+    qubit[2] q;
+    ctrl(two) @ gphase(π/4) q[0], q[1];
     """
-    no_negctrl = "negctrl modifier undefined for gphase operation"
-    with pytest.raises(ValueError, match=no_negctrl):
-        Interpreter().run(qasm)
+    assert Interpreter().run(qasm).get_value("two") == IntegerLiteral(2)
+
+
+def _state_after(gate_calls):
+    qasm = f"""
+    gate pp a {{ gphase(π/4); }}
+    gate xp a {{ x a; gphase(π/8); }}
+    gate px a {{ gphase(π/8); x a; }}
+    gate cpp c, a {{ ctrl @ pp c, a; }}
+    gate np(θ) c {{ negctrl @ gphase(θ) c; }}
+    qubit[3] q;
+    h q[0];
+    h q[1];
+    rx(0.3) q[2];
+    {gate_calls}
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    simulation = StateVectorSimulation(3, 1, 1)
+    simulation.evolve(circuit.instructions)
+    return simulation.state_vector
+
+
+@pytest.mark.parametrize(
+    "gate_call, expected",
+    (
+        ("ctrl @ pp q[0], q[2];", "ctrl @ gphase(π/4) q[0];"),
+        ("inv @ ctrl @ pp q[0], q[2];", "ctrl @ gphase(-π/4) q[0];"),
+        ("ctrl @ inv @ pp q[0], q[2];", "ctrl @ gphase(-π/4) q[0];"),
+        ("ctrl @ pow(2) @ pp q[0], q[2];", "ctrl @ gphase(π/2) q[0];"),
+        ("ctrl(2) @ pp q[0], q[1], q[2];", "ctrl(2) @ gphase(π/4) q[0], q[1];"),
+        ("ctrl @ xp q[0], q[2];", "cnot q[0], q[2]; ctrl @ gphase(π/8) q[0];"),
+        ("inv @ ctrl @ px q[0], q[2];", "cnot q[0], q[2]; ctrl @ gphase(-π/8) q[0];"),
+        (
+            "ctrl(2) @ px q[0], q[1], q[2];",
+            "ctrl(2) @ gphase(π/8) q[0], q[1]; ccnot q[0], q[1], q[2];",
+        ),
+        ("cpp q[0], q[2];", "ctrl @ gphase(π/4) q[0];"),
+        ("ctrl @ cpp q[1], q[0], q[2];", "ctrl(2) @ gphase(π/4) q[1], q[0];"),
+        ("ctrl @ pow(2) @ gphase(π/4) q[0];", "ctrl @ gphase(π/2) q[0];"),
+    ),
+)
+def test_controlled_gate_keeps_the_phase_of_its_body(gate_call, expected):
+    """The global phase of a gate's body is a relative phase once the gate is controlled."""
+    assert np.allclose(_state_after(gate_call), _state_after(expected))
+
+
+@pytest.mark.parametrize(
+    "gate_call, expected",
+    (
+        ("negctrl @ gphase(π/4) q[0];", "x q[0]; ctrl @ gphase(π/4) q[0]; x q[0];"),
+        ("negctrl @ pp q[0], q[2];", "x q[0]; ctrl @ gphase(π/4) q[0]; x q[0];"),
+        ("inv @ negctrl @ pp q[0], q[2];", "x q[0]; ctrl @ gphase(-π/4) q[0]; x q[0];"),
+        ("negctrl @ pow(2) @ pp q[0], q[2];", "x q[0]; ctrl @ gphase(π/2) q[0]; x q[0];"),
+        (
+            "negctrl(2) @ pp q[0], q[1], q[2];",
+            "x q[0]; x q[1]; ctrl(2) @ gphase(π/4) q[0], q[1]; x q[0]; x q[1];",
+        ),
+        (
+            "ctrl @ negctrl @ pp q[0], q[1], q[2];",
+            "x q[1]; ctrl(2) @ gphase(π/4) q[0], q[1]; x q[1];",
+        ),
+        ("np(π/4) q[0];", "x q[0]; ctrl @ gphase(π/4) q[0]; x q[0];"),
+        ("pow(0.5) @ np(π/4) q[0];", "x q[0]; ctrl @ gphase(π/8) q[0]; x q[0];"),
+        ("ctrl @ np(π/4) q[1], q[0];", "x q[0]; ctrl(2) @ gphase(π/4) q[1], q[0]; x q[0];"),
+    ),
+)
+def test_negctrl_phase(gate_call, expected):
+    """A negative control puts the phase on the |0> state of the control qubit."""
+    assert np.allclose(_state_after(gate_call), _state_after(expected))
 
 
 def test_if():
@@ -1317,7 +1384,44 @@ gate u3(θ, φ, λ) q { gphase(-(φ+λ)/2); U(θ, φ, λ) q; }
             "u1",
             "u2",
             "u3",
-        }.issubset(context.gate_table.current_scope.keys())
+        }.issubset(context.gate_table.current_scope.keys() | BRAKET_GATES.keys())
+
+
+@pytest.mark.parametrize(
+    "gate_call, expected",
+    (
+        ("cx q[0], q[2];", "cnot q[0], q[2];"),
+        ("ch q[0], q[2];", "ctrl @ h q[0], q[2];"),
+        ("crx(π/3) q[0], q[2];", "ctrl @ rx(π/3) q[0], q[2];"),
+        ("crz(π/3) q[0], q[2];", "ctrl @ rz(π/3) q[0], q[2];"),
+        ("ccx q[0], q[1], q[2];", "ccnot q[0], q[1], q[2];"),
+    ),
+)
+def test_controlled_gates_of_stdgates(gate_call, expected, tmp_path, monkeypatch):
+    """The phases of x, h and rx in the file must not end up on the control qubits."""
+    (tmp_path / "stdgates.inc").write_text(
+        """
+        gate x a { U(π, 0, π) a; gphase(-π/2);}
+        gate h a { U(π/2, 0, π) a; gphase(-π/4);}
+        gate rx(θ) a { U(θ, -π/2, π/2) a; gphase(-θ/2);}
+        gate rz(λ) a { gphase(-λ/2); U(0, 0, λ) a; }
+        gate cx a, b { ctrl @ x a, b; }
+        gate ch a, b { ctrl @ h a, b; }
+        gate crx(θ) a, b { ctrl @ rx(θ) a, b; }
+        gate crz(θ) a, b { ctrl @ rz(θ) a, b; }
+        gate ccx a, b, c { ctrl @ ctrl @ x a, b, c; }
+        """,
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    state = _state_after(f'include "stdgates.inc"; {gate_call}')
+    assert np.allclose(state, _state_after(expected))
+
+
+def test_include_of_other_files_replaces_builtin_gates(tmp_path, monkeypatch):
+    (tmp_path / "gates.inc").write_text("gate x a { h a; }", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert np.allclose(_state_after('include "gates.inc"; x q[0];'), _state_after("h q[0];"))
 
 
 def test_adder():
