@@ -1126,6 +1126,88 @@ def test_pow():
     assert np.allclose(simulation.state_vector, np.array([0] * 31 + [1]))
 
 
+def _final_state(gate_calls):
+    qasm = f"""
+    gate g a, b {{ h a; t b; cnot a, b; rx(0.3) b; }}
+    gate g2 a, b {{ pow(2) @ g a, b; }}
+    gate g_k(k) a, b {{ pow(k) @ g a, b; }}
+    qubit[3] q;
+    h q[0];
+    rx(π/3) q[1];
+    ry(0.4) q[2];
+    {gate_calls}
+    rx(π/4) q[1];
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    simulation = StateVectorSimulation(3, 1, 1)
+    simulation.evolve(circuit.instructions)
+    return simulation.state_vector
+
+
+@pytest.mark.parametrize(
+    "powered, repeated",
+    (
+        ("pow(2) @ g q[1], q[2];", "g q[1], q[2]; g q[1], q[2];"),
+        ("pow(3) @ g q[1], q[2];", "g q[1], q[2]; g q[1], q[2]; g q[1], q[2];"),
+        ("pow(1./2.) @ pow(4) @ g q[1], q[2];", "g q[1], q[2]; g q[1], q[2];"),
+        ("pow(0) @ g q[1], q[2];", ""),
+        ("pow(-1) @ g q[1], q[2];", "inv @ g q[1], q[2];"),
+        ("pow(-2) @ g q[1], q[2];", "inv @ g q[1], q[2]; inv @ g q[1], q[2];"),
+        ("inv @ pow(2) @ g q[1], q[2];", "inv @ g q[1], q[2]; inv @ g q[1], q[2];"),
+        ("ctrl @ pow(2) @ g q[0], q[1], q[2];", "ctrl @ g q[0], q[1], q[2]; " * 2),
+        ("negctrl @ pow(-2) @ g q[0], q[1], q[2];", "negctrl @ inv @ g q[0], q[1], q[2]; " * 2),
+        ("g2 q[1], q[2];", "g q[1], q[2]; g q[1], q[2];"),
+        ("pow(-1) @ g2 q[1], q[2];", "inv @ g q[1], q[2]; inv @ g q[1], q[2];"),
+        ("g_k(2) q[1], q[2];", "g q[1], q[2]; g q[1], q[2];"),
+        ("ctrl @ g_k(-1) q[0], q[1], q[2];", "ctrl @ inv @ g q[0], q[1], q[2];"),
+        ("pow(2) @ g_k(3) q[1], q[2];", "g q[1], q[2]; " * 6),
+    ),
+)
+def test_pow_repeats_a_gate_of_several_statements(powered, repeated):
+    """pow(k) @ g is g applied k times, not each statement of the body of g raised to k."""
+    assert np.allclose(_final_state(powered), _final_state(repeated))
+
+
+@pytest.mark.parametrize(
+    "gate_call, power",
+    (
+        ("pow(0.5) @ g q[1], q[2];", "0.5"),
+        ("g_k(0.5) q[1], q[2];", "0.5"),
+    ),
+)
+def test_non_integer_pow_of_a_gate_of_several_statements(gate_call, power):
+    message = f"pow({power}) is not supported on a gate whose body has more than one statement"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _final_state(gate_call)
+
+
+def test_non_integer_pow_of_a_gate_with_a_global_phase():
+    """stdgates.inc defines x and sx like this."""
+    qasm = """
+    gate x a { U(π, 0, π) a; gphase(-π/2); }
+    gate sx a { pow(0.5) @ x a; }
+    qubit q;
+    sx q;
+    vi q;
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    simulation = StateVectorSimulation(1, 1, 1)
+    simulation.evolve(circuit.instructions)
+    assert np.allclose(simulation.probabilities, [1, 0])
+
+
+def test_symbolic_pow_of_a_gate_of_several_statements():
+    qasm = """
+    input float k;
+    gate g a { h a; t a; }
+    qubit q;
+    pow(k) @ g q;
+    """
+    message = "pow(k) is not supported on a gate whose body has more than one statement"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        Interpreter().build_circuit(qasm)
+
+
 def test_measurement_noop_does_not_raise_exceptions():
     qasm = """
     qubit[2] q;
