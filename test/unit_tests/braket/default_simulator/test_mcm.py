@@ -2685,6 +2685,33 @@ class TestUnifiedMCMBasic:
 class TestUnifiedMCMControlFlow:
     """Control flow tests with MCM on the unified flow."""
 
+    @pytest.mark.parametrize("simulator_class", [StateVectorSimulator, DensityMatrixSimulator])
+    def test_while_condition_becomes_measurement_dependent(self, simulator_class):
+        qasm = """
+        OPENQASM 3.0;
+        qubit q;
+        bit c = 0;
+        int count = 0;
+        output bit out;
+        output int n;
+        while (c == 0 && count < 4) {
+            h q;
+            c = measure q;
+            count = count + 1;
+        }
+        out = measure q;
+        n = count;
+        """
+        shots = 1024
+        result = simulator_class().run_openqasm(
+            OpenQASMProgram(source=qasm, inputs={}), shots=shots
+        )
+        counts = Counter((output["out"], output["n"]) for output in result.outputs)
+        assert sum(counts.values()) == shots
+        assert set(counts) <= {(1, 1), (1, 2), (1, 3), (1, 4), (0, 4)}
+        assert 0.4 * shots < counts[1, 1] < 0.6 * shots
+        assert 0.02 * shots < counts[0, 4] < 0.12 * shots
+
     def test_for_loop_with_branching(self, simulator):
         """For loop after MCM."""
         qasm = """
