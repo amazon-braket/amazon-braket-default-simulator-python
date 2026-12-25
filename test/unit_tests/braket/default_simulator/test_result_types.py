@@ -309,6 +309,37 @@ def _variance_from_diagonalization(diagonalized_probs, qubits, eigenvalues):
     return marginal @ (eigenvalues.real**2) - (marginal @ eigenvalues).real ** 2
 
 
+def _marginal_in_target_order(probabilities, targets, qubit_count):
+    marginal = np.zeros(2 ** len(targets))
+    for index, probability in enumerate(probabilities):
+        bits = [(index >> (qubit_count - 1 - qubit)) & 1 for qubit in targets]
+        marginal[int("".join(map(str, bits)), 2)] += probability
+    return marginal
+
+
+@pytest.mark.parametrize("targets", [[1, 2, 0], [2, 0, 1], [3, 1, 2, 0], [2, 3, 0, 1]])
+def test_probability_non_ascending_targets(simulation, state_vector, targets):
+    expected = _marginal_in_target_order(np.abs(state_vector) ** 2, targets, 4)
+    assert np.allclose(Probability(targets).calculate(simulation), expected)
+
+
+@pytest.mark.parametrize("targets", [[1, 2, 0], [2, 0, 1], [3, 1, 2, 0]])
+def test_density_matrix_non_ascending_targets(simulation, state_vector, targets):
+    full = np.outer(state_vector, state_vector.conj())
+    size = 2 ** len(targets)
+    expected = np.zeros((size, size), dtype=complex)
+    for row in range(16):
+        for col in range(16):
+            traced = [q for q in range(4) if q not in targets]
+            if all(((row >> (3 - q)) & 1) == ((col >> (3 - q)) & 1) for q in traced):
+                row_bits = [(row >> (3 - q)) & 1 for q in targets]
+                col_bits = [(col >> (3 - q)) & 1 for q in targets]
+                expected[
+                    int("".join(map(str, row_bits)), 2), int("".join(map(str, col_bits)), 2)
+                ] += full[row, col]
+    assert np.allclose(DensityMatrix(targets).calculate(simulation), expected)
+
+
 def test_from_braket_result_type_statevector():
     assert isinstance(from_braket_result_type(jaqcd.StateVector()), StateVector)
 
