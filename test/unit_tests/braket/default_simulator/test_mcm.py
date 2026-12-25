@@ -1330,7 +1330,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=200)
 
         # Physical qubits analysis:
         # Uses physical qubit notation $0, $1 instead of declared qubit arrays
@@ -1350,7 +1350,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_00 = counter["00"] / total
         ratio_11 = counter["11"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 200 shots
         assert 0.3 < ratio_00 < 0.7, f"Expected ~0.5 for |00⟩, got {ratio_00}"
         assert 0.3 < ratio_11 < 0.7, f"Expected ~0.5 for |11⟩, got {ratio_11}"
 
@@ -1746,7 +1746,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=200)
 
         # Gate on qubit registers analysis:
         # - x qs[{0, 2}]; applies X gate to qubits 0 and 2 of register qs → |101⟩ state for qs
@@ -1768,7 +1768,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_1010 = counter["1010"] / total
         ratio_1011 = counter["1011"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 200 shots
         assert 0.3 < ratio_1010 < 0.7, f"Expected ~0.5 for |1010⟩, got {ratio_1010}"
         assert 0.3 < ratio_1011 < 0.7, f"Expected ~0.5 for |1011⟩, got {ratio_1011}"
 
@@ -1808,7 +1808,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         """
 
         program_expr = OpenQASMProgram(source=qasm_source_expr, inputs={})
-        result_expr = simulator.run_openqasm(program_expr, shots=100)
+        result_expr = simulator.run_openqasm(program_expr, shots=200)
 
         # rx(π + π/2) = rx(3π/2) applies X rotation by 3π/2 radians = 270 degrees
         # This creates a specific superposition state
@@ -1821,7 +1821,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         # Verify circuit executed successfully
         total_expr = sum(counter_expr.values())
-        assert total_expr == 100, f"Expected 100 measurements, got {total_expr}"
+        assert total_expr == 200, f"Expected 200 measurements, got {total_expr}"
 
         # Both outcomes should have some probability due to the rotation
         for outcome in counter_expr:
@@ -1848,7 +1848,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=200)
 
         # Aliasing of qubit registers analysis:
         # - let q1 = q creates alias for entire register
@@ -1871,7 +1871,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_0101 = counter["0101"] / total
         ratio_1111 = counter["1111"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 200 shots
         assert 0.3 < ratio_0101 < 0.7, f"Expected ~0.5 for |0101⟩, got {ratio_0101}"
         assert 0.3 < ratio_1111 < 0.7, f"Expected ~0.5 for |1111⟩, got {ratio_1111}"
 
