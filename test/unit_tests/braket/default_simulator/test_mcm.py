@@ -1035,7 +1035,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=1000)
+        result = simulator.run_openqasm(program, shots=5000)
 
         # Power modifiers with parametric angles analysis:
         # - pow(ang) @ x q[0] where ang = 0.25
@@ -1052,7 +1052,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         # Verify circuit executed successfully
         total = sum(counter.values())
-        assert total == 1000, f"Expected 1000 measurements, got {total}"
+        assert total == 5000, f"Expected 5000 measurements, got {total}"
 
         # Both outcomes should have some probability due to fractional X gate
         for outcome in counter:
@@ -1060,6 +1060,12 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
             assert 0.1 < ratio < 0.9, (
                 f"Expected both outcomes to have significant probability, got {ratio} for {outcome}"
             )
+
+        # Four of these gates make one X gate, so every shot has to give |1⟩
+        gate = "pow(ang) @ x q[0];"
+        program = OpenQASMProgram(source=qasm_source.replace(gate, 4 * gate), inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"1": 100}
 
     def test_10_1_local_scope_blocks_inherit_variables(self):
         """10.1 Local scope blocks inherit variables"""
@@ -1251,7 +1257,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=1000)
 
         # GPhase operations analysis:
         # This test uses various GPhase operations including:
@@ -1275,9 +1281,15 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_00 = counter["00"] / total
         ratio_11 = counter["11"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 1000 shots
         assert 0.3 < ratio_00 < 0.7, f"Expected ~0.5 for |00⟩, got {ratio_00}"
         assert 0.3 < ratio_11 < 0.7, f"Expected ~0.5 for |11⟩, got {ratio_11}"
+
+        # These ratios do not show the phase of ctrl(two) @ gphase(π)
+        # CNOT and H turn (|00⟩ - |11⟩)/√2 into |10⟩. Without the phase the result would be |00⟩
+        program = OpenQASMProgram(source=qasm_source + "cx qs[0], qs[1]; h qs[0];", inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"10": 100}
 
     def test_11_3_gate_def_with_argument_manipulation(self):
         """11.3 Gate def with argument manipulation"""
@@ -1293,7 +1305,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=1000)
 
         # Gate def with argument manipulation analysis:
         # - Defines u3(θ, ϕ, λ) gate with gphase(-(ϕ+λ)/2) and U(θ, ϕ, λ)
@@ -1312,7 +1324,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         # Verify circuit executed successfully
         total = sum(counter.values())
-        assert total == 100, f"Expected 100 measurements, got {total}"
+        assert total == 1000, f"Expected 1000 measurements, got {total}"
 
         # Both outcomes should have some probability due to U gate rotation
         for outcome in counter:
@@ -1320,6 +1332,13 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
             assert 0.3 < ratio < 0.7, (
                 f"Expected both outcomes to have significant probability, got {ratio} for {outcome}"
             )
+
+        # These ratios do not show the relative phase of π + 0.2 - 0.3 from the U gate
+        # phaseshift(0.1 - π) removes this phase and then H gives |0⟩
+        closing = "phaseshift(0.1 - pi) __qubits__[0]; h __qubits__[0];"
+        program = OpenQASMProgram(source=qasm_source + closing, inputs={})
+        result = simulator.run_openqasm(program, shots=1000)
+        assert Counter("".join(m) for m in result.measurements) == {"0": 1000}
 
     def test_11_4_physical_qubits(self):
         """11.4 Physical qubits"""
@@ -1409,7 +1428,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=1000)
 
         # Global gate control analysis:
         # - h q1; h q2; creates superposition on both qubits: (|00⟩ + |01⟩ + |10⟩ + |11⟩)/2
@@ -1429,6 +1448,13 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         for outcome in expected_outcomes:
             ratio = counter[outcome] / total
             assert 0.05 < ratio < 0.45, f"Expected ~0.25 for {outcome}, got {ratio}"
+
+        # These ratios do not show the phase of ctrl @ s
+        # cphaseshift(-π/2) removes this phase and then Z and H turn both qubits into |1⟩
+        closing = "cphaseshift(-pi / 2) q1, q2; z q1; z q2; h q1; h q2;"
+        program = OpenQASMProgram(source=qasm_source + closing, inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"11": 100}
 
     def test_11_10_power_modifiers(self):
         """11.10 Power modifiers"""
@@ -1893,7 +1919,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=1000)
 
         # Aliasing with concatenation analysis:
         # - let combined = q1 ++ q2 creates alias combining two 2-qubit registers
@@ -1917,9 +1943,16 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_010 = counter["010"] / total
         ratio_111 = counter["111"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 1000 shots
         assert 0.3 < ratio_010 < 0.7, f"Expected ~0.5 for |010⟩, got {ratio_010}"
         assert 0.3 < ratio_111 < 0.7, f"Expected ~0.5 for |111⟩, got {ratio_111}"
+
+        # The names of the registers have to mean the same qubits as the alias
+        # CNOT removes the entanglement and then Z and H turn q1[0] into |1⟩
+        closing = "cnot q1[0], q2[1]; z q1[0]; h q1[0];"
+        program = OpenQASMProgram(source=qasm_source + closing, inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"110": 100}
 
     def test_13_1_early_return_in_subroutine(self):
         """13.1 Early return in subroutine"""
