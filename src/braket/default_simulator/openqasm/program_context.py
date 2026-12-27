@@ -880,10 +880,32 @@ class AbstractProgramContext(ABC):
         Add a subroutine definition
 
         Args:
-            name(str): The name of the subroutine.
+            name (str): The name of the subroutine.
             definition (SubroutineDefinition): The definition of the subroutine.
+
+        Raises:
+            ValueError: If a subroutine with the same name is already defined.
         """
+        if self.is_user_defined_subroutine(name):
+            raise ValueError(f"Subroutine {name} is already defined.")
         self.subroutine_table.add_subroutine(name, definition)
+
+    def is_user_defined_subroutine(self, name: str) -> bool:
+        """
+        Check whether the subroutine is defined.
+
+        Args:
+            name (str): The name of the subroutine.
+
+        Returns:
+            bool: True if the subroutine is defined, False otherwise.
+        """
+        try:
+            self.get_subroutine_definition(name)
+        except NameError:
+            return False
+        else:
+            return True
 
     def get_subroutine_definition(self, name: str) -> SubroutineDefinition:
         """
