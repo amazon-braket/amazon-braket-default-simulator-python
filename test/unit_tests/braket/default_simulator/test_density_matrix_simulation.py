@@ -394,14 +394,13 @@ def test_simulation_retrieve_samples():
 
 
 @pytest.mark.parametrize(
-    "qubit_count, operations, shots, expected_outcomes, tolerance",
+    "qubit_count, operations, shots, expected_probabilities",
     [
         (
             2,
             [gate_operations.Hadamard([0]), gate_operations.CX([0, 1])],
             10000,
-            {0: 0.5, 3: 0.5},
-            0.1,
+            [0.5, 0, 0, 0.5],
         ),
         (
             1,
@@ -412,16 +411,14 @@ def test_simulation_retrieve_samples():
                 gate_operations.PauliY([0]),
             ],
             5000,
-            {0: 1.0},
-            0.05,
+            [1, 0],
         ),
         (
             3,
             [gate_operations.Hadamard([i]) for i in range(3)]
             + [gate_operations.CX([0, 1]), gate_operations.CX([1, 2])],
             8000,
-            {0: 0.5, 7: 0.5},
-            0.4,
+            [0.125] * 8,
         ),
         (
             1,
@@ -431,8 +428,10 @@ def test_simulation_retrieve_samples():
                 gate_operations.RotZ([0], np.pi / 2),
             ],
             5000,
-            {0: 0.5, 1: 0.5},
-            0.2,
+            [
+                (1 + np.cos(np.pi / 4) * np.cos(np.pi / 3)) / 2,
+                (1 - np.cos(np.pi / 4) * np.cos(np.pi / 3)) / 2,
+            ],
         ),
         (
             2,
@@ -444,12 +443,11 @@ def test_simulation_retrieve_samples():
                 noise_operations.BitFlip([0], 0.05),
             ],
             5000,
-            {0: 0.25, 1: 0.25, 2: 0.25, 3: 0.25},
-            0.15,  # Wider tolerance due to noise
+            [0.25] * 4,
         ),
     ],
 )
-def test_parameterized_simulation(qubit_count, operations, shots, expected_outcomes, tolerance):
+def test_parameterized_simulation(qubit_count, operations, shots, expected_probabilities):
     """Test the quantum simulation with various circuits and optimizations."""
     simulation = DensityMatrixSimulation(qubit_count, shots)
 
@@ -460,10 +458,12 @@ def test_parameterized_simulation(qubit_count, operations, shots, expected_outco
 
     assert simulation.qubit_count == qubit_count
     assert total_shots == shots
+    assert np.allclose(simulation.probabilities, expected_probabilities)
 
-    for outcome, expected_prob in expected_outcomes.items():
+    # 0.05 is at least seven standard deviations of the sampling noise in every case
+    for outcome, expected_prob in enumerate(expected_probabilities):
         observed_prob = counter.get(outcome, 0) / total_shots
-        assert abs(observed_prob - expected_prob) < tolerance
+        assert abs(observed_prob - expected_prob) < 0.05
 
 
 def test_custom_density_matrix():
