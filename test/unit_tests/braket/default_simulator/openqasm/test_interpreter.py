@@ -851,6 +851,40 @@ def test_gate_redefinition():
         Interpreter().run(qasm)
 
 
+def test_subroutine_redefinition():
+    qasm = """
+    def f() -> int { return 1; }
+    def f() -> int { return 0; }
+    """
+    with pytest.raises(ValueError, match="Subroutine f is already defined"):
+        Interpreter().run(qasm)
+
+
+def test_subroutine_redefinition_reverse_order():
+    qasm = """
+    def f() -> int { return 0; }
+    def f() -> int { return 1; }
+    """
+    with pytest.raises(ValueError, match="Subroutine f is already defined"):
+        Interpreter().run(qasm)
+
+
+def test_single_subroutine_control():
+    qasm = """
+    def f() -> int { return 1; }
+    int result = f();
+    qubit[1] q;
+    if (result == 1) { x q[0]; }
+    """
+    circuit = Interpreter().build_circuit(qasm)
+    simulation = StateVectorSimulation(1, 1, 1)
+    simulation.evolve(circuit.instructions)
+    assert np.allclose(
+        simulation.state_vector,
+        [0, 1],
+    )
+
+
 def test_gate_redefinition_after_include(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     Path("stdgates.inc").write_text("gate x a { U(π, 0, π) a; }", encoding="utf-8")
