@@ -1330,7 +1330,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=1000)
 
         # Physical qubits analysis:
         # Uses physical qubit notation $0, $1 instead of declared qubit arrays
@@ -1350,9 +1350,15 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_00 = counter["00"] / total
         ratio_11 = counter["11"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 1000 shots
         assert 0.3 < ratio_00 < 0.7, f"Expected ~0.5 for |00⟩, got {ratio_00}"
         assert 0.3 < ratio_11 < 0.7, f"Expected ~0.5 for |11⟩, got {ratio_11}"
+
+        # These ratios do not show the phase of the Bell state
+        # Z, CNOT and H turn the Bell state into |10⟩
+        program = OpenQASMProgram(source=qasm_source + "z $0; cnot $0, $1; h $0;", inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"10": 100}
 
     @pytest.mark.xfail(reason="Interpreter gap: NameError - identifier 'numbers' not initialized")
     def test_11_6_builtin_functions(self):
@@ -1746,7 +1752,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=1000)
 
         # Gate on qubit registers analysis:
         # - x qs[{0, 2}]; applies X gate to qubits 0 and 2 of register qs → |101⟩ state for qs
@@ -1768,9 +1774,15 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_1010 = counter["1010"] / total
         ratio_1011 = counter["1011"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 1000 shots
         assert 0.3 < ratio_1010 < 0.7, f"Expected ~0.5 for |1010⟩, got {ratio_1010}"
         assert 0.3 < ratio_1011 < 0.7, f"Expected ~0.5 for |1011⟩, got {ratio_1011}"
+
+        # These ratios do not show the phase shifts
+        # The two controlled shifts of 1 and the shift of -2 cancel, so Z and H turn q into |1⟩
+        program = OpenQASMProgram(source=qasm_source + "z q; h q;", inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"1011": 100}
 
     def test_11_15_rotation_parameter_expressions(self):
         """11.15 Rotation parameter expressions"""
@@ -1808,7 +1820,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         """
 
         program_expr = OpenQASMProgram(source=qasm_source_expr, inputs={})
-        result_expr = simulator.run_openqasm(program_expr, shots=100)
+        result_expr = simulator.run_openqasm(program_expr, shots=1000)
 
         # rx(π + π/2) = rx(3π/2) applies X rotation by 3π/2 radians = 270 degrees
         # This creates a specific superposition state
@@ -1821,7 +1833,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         # Verify circuit executed successfully
         total_expr = sum(counter_expr.values())
-        assert total_expr == 100, f"Expected 100 measurements, got {total_expr}"
+        assert total_expr == 1000, f"Expected 1000 measurements, got {total_expr}"
 
         # Both outcomes should have some probability due to the rotation
         for outcome in counter_expr:
@@ -1829,6 +1841,12 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
             assert 0.3 < ratio < 0.7, (
                 f"Expected both outcomes to have significant probability, got {ratio} for {outcome}"
             )
+
+        # These ratios are the same for rx(π/2)
+        # rx(-π/2) turns 3π/2 back to π, so every shot has to give |1⟩
+        program = OpenQASMProgram(source=qasm_source_expr + "rx(-pi / 2) q[0];", inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"1": 100}
 
     def test_12_1_aliasing_of_qubit_registers(self):
         """12.1 Aliasing of qubit registers"""
@@ -1848,7 +1866,7 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
 
         program = OpenQASMProgram(source=qasm_source, inputs={})
         simulator = StateVectorSimulator()
-        result = simulator.run_openqasm(program, shots=100)
+        result = simulator.run_openqasm(program, shots=1000)
 
         # Aliasing of qubit registers analysis:
         # - let q1 = q creates alias for entire register
@@ -1871,9 +1889,16 @@ class TestStateVectorSimulatorOperatorsOpenQASM:
         ratio_0101 = counter["0101"] / total
         ratio_1111 = counter["1111"] / total
 
-        # Allow for statistical variation with 100 shots
+        # Allow for statistical variation with 1000 shots
         assert 0.3 < ratio_0101 < 0.7, f"Expected ~0.5 for |0101⟩, got {ratio_0101}"
         assert 0.3 < ratio_1111 < 0.7, f"Expected ~0.5 for |1111⟩, got {ratio_1111}"
+
+        # The name of the register has to mean the same qubits as the alias
+        # CNOT removes the entanglement and then Z and H turn q[0] into |1⟩
+        closing = "cnot q[0], q[2]; z q[0]; h q[0];"
+        program = OpenQASMProgram(source=qasm_source + closing, inputs={})
+        result = simulator.run_openqasm(program, shots=100)
+        assert Counter("".join(m) for m in result.measurements) == {"1101": 100}
 
     def test_12_2_aliasing_with_concatenation(self):
         """12.2 Aliasing with concatenation"""
