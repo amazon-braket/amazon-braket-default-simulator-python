@@ -1332,6 +1332,11 @@ class Projection(GateOperation):
 class Reset(GateOperation):
     """
     Reset operation that sets desired target to 0
+
+    Note:
+        Resetting a qubit that is entangled with others leaves the others in a mixed state, so
+        `apply` raises an error in that case. `StateVectorSimulation` and `DensityMatrixSimulation`
+        support resetting entangled qubits.
     """
 
     def __init__(self, targets: Sequence[int]):
@@ -1347,30 +1352,23 @@ class Reset(GateOperation):
                 f"Reset only supports a single target qubit, got {len(self._targets)}."
             )
 
-        qubit_idx = self._targets[0]
-        n_qubits = int(np.log2(len(state)))
+        # One column for each value of the target qubit
+        zero, one = np.moveaxis(state.reshape(2 ** self._targets[0], 2, -1), 1, 0)
+        weight_zero, weight_one = np.linalg.norm(zero) ** 2, np.linalg.norm(one) ** 2
+        weight = weight_zero + weight_one
 
-        # Create mask for the target qubit
-        mask = 1 << (n_qubits - qubit_idx - 1)  # Big-endian indexing
+        # The qubit is unentangled exactly when the two components are parallel
+        if weight_zero * weight_one - np.abs(np.vdot(zero, one)) ** 2 > 1e-12 * weight**2:
+            raise ValueError(
+                "Resetting a qubit that is entangled with others results in a mixed state, "
+                "which cannot be represented by a state vector."
+            )
 
-        for i in range(len(state)):
-            # Check if the qubit is in state 1
-            qubit_value = (i & mask) >> (n_qubits - qubit_idx - 1)
-            if qubit_value == 1:
-                zero_index = i & ~mask
-
-                # Transfer the amplitude (with proper scaling)
-                state[zero_index] += state[i]
-
-                # Set the original amplitude to zero
-                state[i] = 0
-
-        # Normalize the state
-        norm = np.linalg.norm(state)
-        if norm > 0:
-            state /= norm
-
-        return state
+        result = np.zeros_like(state)
+        if weight > 0:
+            larger = zero if weight_zero >= weight_one else one
+            result.reshape(2 ** self._targets[0], 2, -1)[:, 0] = larger / np.linalg.norm(larger)
+        return result
 
 
 BRAKET_GATES = {
