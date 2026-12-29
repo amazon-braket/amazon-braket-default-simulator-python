@@ -264,6 +264,7 @@ def test_properties(simulator):
                             "generalized_amplitude_damping",
                             "phase_damping",
                             "kraus",
+                            "reset",
                         ]
                     ),
                     "supportedModifiers": [
@@ -382,6 +383,7 @@ def test_properties(simulator):
                         "yy",
                         "z",
                         "zz",
+                        "reset",
                     ],
                     "supportedResultTypes": [
                         {

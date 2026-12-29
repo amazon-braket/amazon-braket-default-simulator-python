@@ -822,7 +822,12 @@ class AbstractProgramContext(ABC):
         Args:
             name(str): The name of the gate.
             definition (QuantumGateDefinition): The definition of the gate.
+
+        Raises:
+            ValueError: If a gate with the same name is already defined.
         """
+        if self.is_user_defined_gate(name):
+            raise ValueError(f"Gate {name} is already defined.")
         self.gate_table.add_gate(name, definition)
 
     def get_gate_definition(self, name: str) -> QuantumGateDefinition:

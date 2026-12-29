@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.43.4 (2026-12-23)
+
+### Bug Fixes and Other Changes
+
+ * reject duplicate OpenQASM gate definitions
+
+## v1.43.3 (2026-12-22)
+
+### Bug Fixes and Other Changes
+
+ * Add reset to supported operations
+ * Formatting
+
 ## v1.43.2 (2026-11-23)
 
 ### Bug Fixes and Other Changes

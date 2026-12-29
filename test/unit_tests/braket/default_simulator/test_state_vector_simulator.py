@@ -197,6 +197,7 @@ def test_properties():
                         "yy",
                         "z",
                         "zz",
+                        "reset",
                     ],
                     "supportedModifiers": [
                         {
@@ -305,6 +306,7 @@ def test_properties():
                         "yy",
                         "z",
                         "zz",
+                        "reset",
                     ],
                     "supportedResultTypes": [
                         {

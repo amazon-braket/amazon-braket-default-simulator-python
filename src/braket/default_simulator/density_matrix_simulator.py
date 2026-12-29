@@ -153,6 +153,7 @@ class DensityMatrixSimulator(BaseLocalSimulator):
                                 "generalized_amplitude_damping",
                                 "phase_damping",
                                 "kraus",
+                                "reset",
                             ]
                         ),
                         "supportedModifiers": [
@@ -271,6 +272,7 @@ class DensityMatrixSimulator(BaseLocalSimulator):
                             "yy",
                             "z",
                             "zz",
+                            "reset",
                         ],
                         "supportedResultTypes": [
                             {
