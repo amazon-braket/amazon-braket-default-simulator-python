@@ -491,7 +491,6 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumGate) -> None:
-        gate_name = node.name.name
         arguments = self.visit(node.arguments)
         modifiers = self.visit(node.modifiers)
         if self.context.in_global_scope and modifiers:
@@ -504,8 +503,22 @@ class Interpreter:
             else:  # IndexedIdentifier
                 dereffed_name = self.visit(qubit.name)
                 simplified_indices = self.visit(qubit.indices)
+                if any(isinstance(index, DiscreteSet) for index in simplified_indices):
+                    self._uses_advanced_language_features = True
                 qubits.append(IndexedIdentifier(dereffed_name, simplified_indices))
+        self._apply_gate(node, arguments, modifiers, qubits)
 
+    def _apply_gate(
+        self,
+        node: QuantumGate,
+        arguments: list,
+        modifiers: list[QuantumGateModifier],
+        qubits: list[Identifier | IndexedIdentifier],
+    ) -> None:
+        """Applies the gate of ``node`` to qubits that are already resolved. Their names are not
+        looked up again, since a gate or subroutine parameter may shadow their registers.
+        """
+        gate_name = node.name.name
         qubit_lengths = np.array(
             [self.context.qubit_mapping.get_qubit_size(qubit) for qubit in qubits]
         )
@@ -525,18 +538,10 @@ class Interpreter:
                             )
                         else:
                             indexed_qubits[j].indices.append([IntegerLiteral(i)])
-                gate_call = QuantumGate(
-                    modifiers,
-                    node.name,
-                    arguments,
-                    indexed_qubits,
-                )
-                self.visit(gate_call)
+                self._apply_gate(node, arguments, modifiers, indexed_qubits)
             return
 
         if self.context.is_builtin_gate(gate_name):
-            # to simplify indices
-            qubits = self.visit(qubits)
             self.handle_builtin_gate(
                 gate_name,
                 arguments,
@@ -553,11 +558,18 @@ class Interpreter:
                 ctrl_qubits = qubits[:num_ctrl]
                 gate_qubits = qubits[num_ctrl:]
 
+                # The control qubits are added to the statements of the body, so give them
+                # names that no program can use. Otherwise a gate parameter with the name of
+                # their register would capture them when the statements are visited.
+                ctrl_names = [Identifier(f"{i}ctrl") for i in range(num_ctrl)]
+                for ctrl_name, ctrl_qubit in zip(ctrl_names, ctrl_qubits):
+                    self.context.declare_qubit_alias(ctrl_name.name, ctrl_qubit)
+
                 modified_gate_body = modify_body(
                     deepcopy(gate_def.body),
                     is_inverted(node),
                     ctrl_modifiers,
-                    ctrl_qubits,
+                    ctrl_names,
                     pow_modifiers,
                 )
 
