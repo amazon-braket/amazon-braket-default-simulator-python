@@ -491,6 +491,14 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumGate) -> None:
+        operands = [node.arguments, node.modifiers, node.qubits]
+        if self.context.supports_midcircuit_measurement and self.context.is_mcm_dependent(operands):
+            for _ in self.context.iter_classical_scopes(operands):
+                self._execute_gate(deepcopy(node))
+        else:
+            self._execute_gate(node)
+
+    def _execute_gate(self, node: QuantumGate) -> None:
         gate_name = node.name.name
         arguments = self.visit(node.arguments)
         modifiers = self.visit(node.modifiers)
