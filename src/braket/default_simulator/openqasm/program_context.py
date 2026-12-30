@@ -1110,6 +1110,8 @@ class AbstractProgramContext(ABC):
         Returns:
             bool: True if the expression depends on an MCM result.
         """
+        if not any(self._mcm_dependent_scopes):
+            return False
         return any(
             self._is_name_mcm_dependent(name) for name in self._referenced_identifiers(expression)
         )

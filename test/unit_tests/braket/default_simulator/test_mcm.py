@@ -2685,6 +2685,56 @@ class TestUnifiedMCMBasic:
 class TestUnifiedMCMControlFlow:
     """Control flow tests with MCM on the unified flow."""
 
+    @pytest.mark.parametrize("simulator_class", [StateVectorSimulator, DensityMatrixSimulator])
+    @pytest.mark.parametrize(
+        "gate, expected",
+        [
+            ("x q[1 + c];", {"010", "101"}),
+            ("pow(c) @ x q[1];", {"000", "110"}),
+            ("rx(pi * c) q[1];", {"000", "110"}),
+        ],
+    )
+    def test_gate_operands_follow_measurement(self, simulator_class, gate, expected):
+        source = f"""
+        OPENQASM 3.0;
+        qubit[3] q;
+        bit c;
+        output bit[3] out;
+        h q[0];
+        c = measure q[0];
+        {gate}
+        out = measure q;
+        """
+        program = OpenQASMProgram(source=source, inputs={})
+        result = simulator_class().run_openqasm(program, shots=256)
+        assert len(result.outputs) == 256
+        assert {"".join(map(str, row["out"])) for row in result.outputs} == expected
+
+    def test_dynamic_gate_preserves_paths_outside_branch(self, simulator):
+        source = """
+        OPENQASM 3.0;
+        qubit[4] q;
+        bit[2] c;
+        output bit[4] out;
+        h q[0];
+        h q[1];
+        c[0] = measure q[0];
+        c[1] = measure q[1];
+        if (c[1]) {
+            x q[2 + c[0]];
+        }
+        out = measure q;
+        """
+        program = OpenQASMProgram(source=source, inputs={})
+        result = simulator.run_openqasm(program, shots=256)
+        assert len(result.outputs) == 256
+        assert {"".join(map(str, row["out"])) for row in result.outputs} == {
+            "0000",
+            "1000",
+            "0110",
+            "1101",
+        }
+
     def test_for_loop_with_branching(self, simulator):
         """For loop after MCM."""
         qasm = """
