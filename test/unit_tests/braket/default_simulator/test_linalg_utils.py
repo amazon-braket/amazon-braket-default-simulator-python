@@ -21,6 +21,7 @@ from braket.default_simulator.linalg_utils import (
     _apply_single_qubit_gate,
     _apply_two_qubit_gate_small,
     _apply_two_qubit_gate_large,
+    controlled_matrix,
     multiply_matrix,
     QuantumGateDispatcher,
 )
@@ -891,3 +892,59 @@ def test_apply_diagonal_gate_large_via_single_qubit_gate():
         assert np.isclose(original_norm, result_norm, atol=1e-7), (
             f"Norm not preserved for target {target_qubit}"
         )
+
+
+@pytest.mark.parametrize("n_qubits", (4, 12))
+@pytest.mark.parametrize(
+    "controls, control_state, targets",
+    [
+        ((0,), (1,), (1, 2)),
+        ((1,), (1,), (3, 2)),
+        ((1,), (0,), (0, 3)),
+        ((3,), (1,), (0, 1)),
+        ((0, 2), (1, 0), (3, 1)),
+        ((2, 0), (1, 0), (1, 3)),
+    ],
+)
+@pytest.mark.parametrize(
+    "matrix, gate_type",
+    [
+        (np.array([[0.6, 0.8j], [0.8j, 0.6]]), None),
+        (np.diag([1, 1j]), "s"),
+        (np.kron([[0.6, 0.8j], [0.8j, 0.6]], [[0, 1], [1j, 0]]), None),
+        (np.eye(4)[[0, 1, 3, 2]].astype(complex), "cx"),
+        (np.eye(4)[[0, 2, 1, 3]].astype(complex), "swap"),
+        (np.diag([1, 1, 1, 1j]), "cphaseshift"),
+    ],
+)
+def test_multiply_matrix_controls_any_position(
+    n_qubits, controls, control_state, targets, matrix, gate_type
+):
+    targets = targets[: int(np.log2(len(matrix)))]
+    rng = np.random.default_rng(1234)
+    state = rng.normal(size=[2] * n_qubits) + 1j * rng.normal(size=[2] * n_qubits)
+
+    # Apply the full controlled matrix without any optimization. controlled_matrix adds the
+    # controls from the innermost to the outermost.
+    full_matrix = controlled_matrix(matrix, control_state[::-1])
+    all_targets = controls + targets
+    num_targets = len(all_targets)
+    expected = np.tensordot(
+        full_matrix.reshape([2] * 2 * num_targets),
+        state,
+        axes=(range(num_targets, 2 * num_targets), all_targets),
+    )
+    expected = np.moveaxis(expected, range(num_targets), all_targets)
+
+    result, swap = multiply_matrix(
+        state.copy(),
+        matrix,
+        targets,
+        controls,
+        control_state,
+        dispatcher=QuantumGateDispatcher(n_qubits),
+        return_swap_info=True,
+        gate_type=gate_type,
+    )
+    assert swap
+    assert np.allclose(result, expected)

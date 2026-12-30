@@ -305,7 +305,8 @@ class DensityMatrixSimulation(Simulation):
         multiply_matrix(
             state=result,
             # TODO: Fix control slicing for right multiplication
-            matrix=controlled_matrix(matrix, control_state).conj(),
+            # controlled_matrix adds the controls from the innermost to the outermost
+            matrix=controlled_matrix(matrix, control_state[::-1]).conj(),
             targets=tuple(t + qubit_count for t in controls + targets),
             out=temp,
             return_swap_info=True,

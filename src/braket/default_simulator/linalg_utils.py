@@ -28,7 +28,6 @@ nb.config.NUMBA_DEBUG = 0
 nb.config.WARNINGS = False
 nb.config.CAPTURED_ERRORS = "new_style"
 
-_NEG_CONTROL_SLICE = slice(None, 1)
 _CONTROL_SLICE = slice(1, None)
 _NO_CONTROL_SLICE = slice(None)
 
@@ -138,19 +137,30 @@ def multiply_matrix(
 
     control_state = control_state or (1,) * len(controls)
 
-    ctrl_slices = [_NO_CONTROL_SLICE] * len(state.shape)
-    for i, state_val in zip(controls, control_state):
-        ctrl_slices[i] = _NEG_CONTROL_SLICE if state_val == 0 else _CONTROL_SLICE
-    ctrl_tuple = tuple(ctrl_slices)
+    # Select the part of the state where the controls are satisfied. The gate implementations flatten
+    # their arrays and assume that every axis has size 2, so they need a contiguous copy without the
+    # control axes.
+    ctrl_index = [_NO_CONTROL_SLICE] * state.ndim
+    for control, state_val in zip(controls, control_state):
+        ctrl_index[control] = state_val
+    ctrl_index = tuple(ctrl_index)
+    controlled_state = np.array(state[ctrl_index], order="C")
+    controlled_targets = tuple(
+        target - sum(control < target for control in controls) for target in targets
+    )
 
     np.copyto(out, state)
-
-    _, swap = _multiply_matrix(
-        state[ctrl_tuple], matrix, targets, out[ctrl_tuple], dispatcher, gate_type
+    out[ctrl_index], _ = _multiply_matrix(
+        controlled_state,
+        matrix,
+        controlled_targets,
+        np.empty_like(controlled_state),
+        dispatcher,
+        gate_type,
     )
 
     if return_swap_info:
-        return out, swap
+        return out, True
     else:
         return out
 

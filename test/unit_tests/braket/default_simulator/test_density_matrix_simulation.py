@@ -570,3 +570,19 @@ def test_powered_gate(gate_class, num_targets, args, power, qubit_count, targets
         gate_class(targets[:num_targets], *args, power=power)
     ]
     _assert_matches_state_vector(operations, qubit_count)
+
+
+@pytest.mark.parametrize("control_state", [(1, 1), (1, 0), (0, 1), (0, 0)])
+def test_mixed_control_states_match_state_vector(control_state):
+    operations = [gate_operations.RotY([q], 0.3 + 0.4 * q) for q in range(3)] + [
+        gate_operations.RotX([0, 2, 1], 0.7, ctrl_modifiers=control_state)
+    ]
+    density_matrix_simulation = DensityMatrixSimulation(3, 0)
+    density_matrix_simulation.evolve(operations)
+    state_vector_simulation = StateVectorSimulation(3, 0, 1)
+    state_vector_simulation.evolve(operations)
+    state_vector = state_vector_simulation.state_vector
+
+    assert np.allclose(
+        density_matrix_simulation.density_matrix, np.outer(state_vector, state_vector.conj())
+    )
