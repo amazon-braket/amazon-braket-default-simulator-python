@@ -8,14 +8,14 @@ gate i a { gphase(0) a; }
 gate phaseshift(λ) a { ctrl @ gphase(λ) a; }
 
 // Pauli gate: bit-flip or NOT gate
-gate x a { U(π, 0, π) a; }
+gate x a { U(π, -π/2, π/2) a; }
 // Pauli gate: bit and phase flip
-gate y a { U(π, π/2, π/2) a; }
+gate y a { U(π, 0, 0) a; }
  // Pauli gate: phase flip
 gate z a { phaseshift(π) a; }
 
 // Clifford gate: Hadamard
-gate h a { U(π/2, 0, π) a; }
+gate h a { gphase(-π/4); U(π/2, 0, π) a; }
 
 // Clifford gate: sqrt(Z) or S gate
 gate s a { pow(1/2) @ z a; }
@@ -33,9 +33,9 @@ gate v a { pow(1/2) @ x a; }
 gate vi a { inv @ pow(1/2) @ x a; }
 
 // Rotation around X-axis
-gate rx(θ) a { U(θ, -π/2, π/2) a; }
+gate rx(θ) a { gphase(-θ/2); U(θ, -π/2, π/2) a; }
 // rotation around Y-axis
-gate ry(θ) a { U(θ, 0, 0) a; }
+gate ry(θ) a { gphase(-θ/2); U(θ, 0, 0) a; }
 // rotation around Z axis
 gate rz(λ) a { gphase(-λ/2); U(0, 0, λ) a; }
 
