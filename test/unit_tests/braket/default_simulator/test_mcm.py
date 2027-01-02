@@ -5546,6 +5546,51 @@ class TestBranchedInnerScopeShadowing:
         assert len(result.measurements) == 10
 
 
+@pytest.mark.parametrize("simulator_type", [StateVectorSimulator, DensityMatrixSimulator])
+@pytest.mark.parametrize("assignment", ["bit c; c = mx(q[0]);", "bit c = mx(q[0]);"])
+def test_return_measurement_from_subroutine(simulator_type, assignment):
+    source = f"""
+    OPENQASM 3.0;
+    qubit[2] q;
+    def mx(qubit a) -> bit {{ h a; return measure a; }}
+    {assignment}
+    output bit[2] observed;
+    observed[0] = c;
+    if (c) {{ x q[1]; }}
+    observed[1] = measure q[1];
+    """
+    result = simulator_type().run(OpenQASMProgram(source=source), shots=100)
+    assert len(result.outputs) == 100
+    assert {tuple(row["observed"]) for row in result.outputs} == {(0, 0), (1, 1)}
+
+
+def test_return_measurement_without_feedback(simulator):
+    source = """
+    OPENQASM 3.0;
+    qubit[1] q;
+    bit c;
+    def mx(qubit a) -> bit { h a; return measure a; }
+    c = mx(q[0]);
+    """
+    result = simulator.run(OpenQASMProgram(source=source), shots=100)
+    assert len(result.measurements) == 100
+    assert {tuple(row) for row in result.measurements} == {("0",), ("1",)}
+
+
+def test_return_measurement_to_indexed_bit(simulator):
+    source = """
+    OPENQASM 3.0;
+    qubit[2] q;
+    bit[2] c;
+    def read_bit(qubit a) -> bit { return measure a; }
+    x q[1];
+    c[0] = read_bit(q[1]);
+    c[1] = read_bit(q[0]);
+    """
+    result = simulator.run(OpenQASMProgram(source=source), shots=10)
+    assert ["".join(row) for row in result.measurements] == ["10"] * 10
+
+
 class TestBranchedResultRepeatedMeasurements:
     """Repeated MCMs on the same qubit must report their historical outcomes."""
 

@@ -13,7 +13,7 @@
 
 from collections.abc import Iterable
 from copy import deepcopy
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from enum import StrEnum
 from functools import singledispatchmethod
 from logging import Logger, getLogger
@@ -137,6 +137,11 @@ _EVALUABLE = (
 
 
 _MAX_LOOP_ITERATIONS = 1_000
+
+
+@dataclass(frozen=True)
+class _ReturnedMeasurement:
+    qubits: tuple[int, ...]
 
 
 class Interpreter:
@@ -266,7 +271,14 @@ class Interpreter:
     def _execute_classical_declaration(self, node: ClassicalDeclaration) -> None:
         node_type = self.visit(node.type)
         if node.init_expression is not None:
-            init_value = cast_to(node.type, self.visit(node.init_expression))
+            value = self.visit(node.init_expression)
+            if isinstance(value, _ReturnedMeasurement):
+                self.context.declare_variable(
+                    node.identifier.name, node_type, self._empty_init_value(node_type)
+                )
+                self._measure_into(value.qubits, node.identifier)
+                return
+            init_value = cast_to(node.type, value)
         else:
             init_value = self._empty_init_value(node_type)
         self.context.declare_variable(node.identifier.name, node_type, init_value)
@@ -597,7 +609,7 @@ class Interpreter:
         return node
 
     @visit.register
-    def _(self, node: QuantumMeasurement) -> None:
+    def _(self, node: QuantumMeasurement) -> tuple[int, ...]:
         return self.context.get_qubits(self.visit(node.qubit))
 
     @visit.register
@@ -614,15 +626,19 @@ class Interpreter:
 
     @visit.register
     def _(self, node: QuantumMeasurementStatement) -> None:
-        qubits = self.visit(node.measure)
+        self._measure_into(self.visit(node.measure), node.target)
+
+    def _measure_into(
+        self, qubits: tuple[int, ...], target: Identifier | IndexedIdentifier | None
+    ) -> None:
         targets = []
-        if node.target and isinstance(node.target, IndexedIdentifier):
-            indices = flatten_indices(node.target.indices)
-            if len(node.target.indices) != 1:
+        if target and isinstance(target, IndexedIdentifier):
+            indices = flatten_indices(target.indices)
+            if len(target.indices) != 1:
                 raise ValueError(
                     "Multi-Dimensional indexing not supported for classical registers."
                 )
-            name = get_identifier_name(node.target)
+            name = get_identifier_name(target)
             match elem := indices[0]:
                 case DiscreteSet(values):
                     self._uses_advanced_language_features = True
@@ -640,9 +656,9 @@ class Interpreter:
             raise ValueError(
                 f"Number of qubits ({len(qubits)}) does not match number of provided classical targets ({len(targets)})"
             )
-        if node.target and self.context.supports_midcircuit_measurement:
-            self.context.add_measure(qubits, targets, classical_destination=node.target)
-            self.context.mark_mcm_dependent(get_identifier_name(node.target))
+        if target and self.context.supports_midcircuit_measurement:
+            self.context.add_measure(qubits, targets, classical_destination=target)
+            self.context.mark_mcm_dependent(get_identifier_name(target))
         else:
             self.context.add_measure(qubits, targets)
 
@@ -696,6 +712,9 @@ class Interpreter:
             )
         )
         lvalue = node.lvalue
+        if isinstance(rvalue, _ReturnedMeasurement):
+            self._measure_into(rvalue.qubits, lvalue)
+            return
         if isinstance(lvalue, IndexedIdentifier):
             lvalue.indices = self.visit(lvalue.indices)
         elif not isinstance(rvalue, SymbolLiteral):
@@ -870,7 +889,7 @@ class Interpreter:
         self.context.add_subroutine(node.name.name, node)
 
     @visit.register
-    def _(self, node: FunctionCall) -> QASMNode | None:
+    def _(self, node: FunctionCall) -> QASMNode | _ReturnedMeasurement | None:
         self._uses_advanced_language_features = True
         function_name = node.name.name
         arguments = self.visit(node.arguments)
@@ -916,8 +935,10 @@ class Interpreter:
             return return_value
 
     @visit.register
-    def _(self, node: ReturnStatement) -> QASMNode | None:
+    def _(self, node: ReturnStatement) -> QASMNode | _ReturnedMeasurement | None:
         self._uses_advanced_language_features = True
+        if isinstance(node.expression, QuantumMeasurement):
+            return _ReturnedMeasurement(self.visit(node.expression))
         return self.visit(node.expression)
 
     @visit.register
