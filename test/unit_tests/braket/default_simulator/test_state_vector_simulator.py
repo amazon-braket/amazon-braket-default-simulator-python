@@ -413,20 +413,32 @@ def test_indices_jumbled():
     assert result.measuredQubits == [0, 2, 1]
 
 
+def test_controlled_u_full_turn_is_identity():
+    qasm = """
+    OPENQASM 3.0;
+    qubit[2] q;
+    h q[0];
+    ctrl @ U(2 * pi, 0, 0) q[0], q[1];
+    h q[0];
+    #pragma braket result probability
+    """
+    result = StateVectorSimulator().run(OpenQASMProgram(source=qasm))
+    assert np.allclose(result.resultTypes[0].value, [1, 0, 0, 0])
+
+
 def test_gphase():
     qasm = """
     qubit[2] qs;
 
     int[8] two = 2;
 
-    gate x a { U(π, 0, π) a; }
+    gate x a { U(π, -π/2, π/2) a; }
     gate cx c, a { ctrl @ x c, a; }
     gate phase c, a {
         gphase(π/2);
         pow(1) @ ctrl(two) @ gphase(π) c, a;
     }
-    gate h a { U(π/2, 0, π) a; }
-
+    gphase(π/4);
     inv @ U(π/2, 0, π) qs[0];
     cx qs[0], qs[1];
     phase qs[0], qs[1];
